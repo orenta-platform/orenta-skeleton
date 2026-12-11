@@ -101,9 +101,12 @@ class SshSignatureVerifierTest {
     }
 
     @Test
-    void builtInFailsWithoutMainKey() {
-        // trust/ holds no keys yet; the image must refuse to start without its anchor
-        assertThrows(SignatureException.class, TrustAnchors::builtIn);
+    void builtInLoadsOwnerKeys() throws SignatureException {
+        // trust/ holds the owner's keys; fingerprints as printed by ssh-keygen -l when they were made (R43, R45)
+        List<TrustedKey> keys = TrustAnchors.builtIn().keys();
+        assertEquals(List.of(TrustAnchors.MAIN, TrustAnchors.EMERGENCY), keys.stream().map(TrustedKey::name).toList());
+        assertEquals("SHA256:i7Jz6ZqEd8c23ZnPw8fl6v7geDZB1p7ONE87ccRYnjk", keys.get(0).fingerprint());
+        assertEquals("SHA256:CPM01dcpGXnOzDsBLFqrb/UJv1Le0SbEkT1aEGqXD30", keys.get(1).fingerprint());
     }
 
     private static String text(String name) throws IOException {

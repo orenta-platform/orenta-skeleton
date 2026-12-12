@@ -15,3 +15,17 @@ skeleton needs its own name.
 | `signature/` | verification of SSHSIG signatures (`ssh-keygen -Y sign`) against those keys |
 | `maintainer/` | infra maintainer (fixed code, signed manifest); so far mode observe |
 | `.github/workflows/` | build workflow: native images, ghcr.io, cosign keyless |
+
+## Images
+
+The workflow `maintainer-image` builds `ghcr.io/orenta-platform/orenta-maintainer` as a static Native Image
+(musl) `FROM scratch`, tags it `sha-<12 chars>` (and `vX.Y.Z` for tags) and signs it with cosign keyless.
+Before the first start the operator verifies the image by its digest (R13):
+
+```
+cosign verify ghcr.io/orenta-platform/orenta-maintainer@sha256:<digest> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/orenta-platform/orenta-skeleton/\.github/workflows/maintainer-image\.yml@refs/(heads/main|tags/v.+)$'
+```
+
+The signed infra manifest names the image by digest, never by tag.

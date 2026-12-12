@@ -1,0 +1,94 @@
+name: maintainer-image
+
+# Builds the infra-maintainer as a static Native Image (musl), packs it FROM scratch,
+# pushes it to ghcr.io and signs it with cosign keyless (R13, E30).
+# Pull requests build and test only; nothing is pushed or signed there.
+# Signing packages or manifests never happens here: only the owner signs, from the stick (E22, R42).
+
+on:
+  pull_request:
+    paths:
+      - 'maintainer/**'
+      - 'signature/**'
+      - 'trust/**'
+      - 'pom.xml'
+      - '.github/workflows/maintainer-image.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'maintainer/**'
+      - 'signature/**'
+      - 'trust/**'
+      - 'pom.xml'
+      - '.github/workflows/maintainer-image.yml'
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/orenta-platform/orenta-maintainer
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm-community
+          native-image-musl: 'true'
+          cache: maven
+
+      - name: Build and test, then Native Image
+        run: mvn -B -ntp -Pnative -pl maintainer -am package
+
+      - name: Check the binary
+        run: |
+          bin=maintainer/target/orenta-maintainer
+          file "$bin"
+          # static: no dynamic loader, no shared libraries
+          if ldd "$bin" 2>&1 | grep -q '=>'; then echo "binary is not static"; exit 1; fi
+          # the trust anchors must be built in: the start line names both owner keys
+          timeout 5 "$bin" > start.log 2>&1 || true
+          cat start.log
+          grep -q '"event":"start"' start.log
+          grep -q 'orenta_main' start.log
+          grep -q 'orenta_emergency' start.log
+
+      - name: Build image
+        run: |
+          cp maintainer/target/orenta-maintainer maintainer/image/
+          docker build \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
+            --label org.opencontainers.image.licenses=Apache-2.0 \
+            -t "$IMAGE:sha-${GITHUB_SHA::12}" maintainer/image
+
+      - name: Push
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:sha-${GITHUB_SHA::12}"
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            docker tag "$IMAGE:sha-${GITHUB_SHA::12}" "$IMAGE:${{ github.ref_name }}"
+            docker push "$IMAGE:${{ github.ref_name }}"
+          fi
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:sha-${GITHUB_SHA::12}")
+          echo "DIGEST_REF=$digest" >> "$GITHUB_ENV"
+          echo "### Image" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: sigstore/cosign-installer@v3
+        if: github.event_name != 'pull_request'
+
+      - name: Sign (cosign keyless, identity of this workflow)
+        if: github.event_name != 'pull_request'
+        run: cosign sign --yes "$DIGEST_REF"

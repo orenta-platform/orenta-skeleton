@@ -39,6 +39,11 @@ public final class TrustAnchors {
                 keys.add(TrustedKey.parse(name, line));
             }
         }
+        for (TrustedKey key : keys) {
+            if (key.type() != KeyType.ED25519) {
+                throw new SignatureException("anchors in trust/ must be ssh-ed25519: " + key.name());
+            }
+        }
         if (keys.stream().noneMatch(k -> k.name().equals(MAIN))) {
             throw new SignatureException("no main key built into this image (trust/orenta_main.pub)");
         }

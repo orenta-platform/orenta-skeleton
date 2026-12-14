@@ -1,6 +1,7 @@
 package ch.orenta.signature;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,7 +14,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Fixtures in src/test/resources/sshsig were made with OpenSSH 9.6 using throwaway keys (private parts not
- * kept), e.g. {@code ssh-keygen -Y sign -f main -n orenta-package message.txt}.
+ * kept), e.g. {@code ssh-keygen -Y sign -f main -n orenta-package message.txt}; the fach-p256 fixtures with
+ * {@code ssh-keygen -t ecdsa -b 256}.
  */
 class SshSignatureVerifierTest {
 
@@ -95,9 +97,65 @@ class SshSignatureVerifierTest {
     }
 
     @Test
-    void rejectsNonEd25519Key() {
+    void rejectsRsaKey() {
         assertThrows(SignatureException.class,
                 () -> TrustedKey.parse("rsa", "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ== x"));
+    }
+
+    @Test
+    void parsesP256Key() throws Exception {
+        TrustedKey fach = TrustedKey.parse("test_fach", text("fach-p256.pub"));
+        assertEquals(KeyType.ECDSA_P256, fach.type());
+        assertEquals("SHA256:8mRBWezOU+g02ySEQZ6ctT1ZnzA9sXw9mWFW9TrwzQs", fach.fingerprint());
+    }
+
+    @Test
+    void acceptsP256PackageSignatures() throws Exception {
+        TrustedKey fach = TrustedKey.parse("test_fach", text("fach-p256.pub"));
+        SshSignatureVerifier withFach = new SshSignatureVerifier(TrustAnchors.of(List.of(main, fach)));
+        assertEquals(fach, withFach.verify(message, text("fach-p256-package-sha512.sig"), Namespace.PACKAGE).key());
+        assertEquals("sha256",
+                withFach.verify(message, text("fach-p256-package-sha256.sig"), Namespace.PACKAGE).hashAlgorithm());
+    }
+
+    @Test
+    void rejectsChangedMessageWithP256() throws Exception {
+        TrustedKey fach = TrustedKey.parse("test_fach", text("fach-p256.pub"));
+        SshSignatureVerifier withFach = new SshSignatureVerifier(TrustAnchors.of(List.of(fach)));
+        byte[] changed = "hello orenta!\n".getBytes(StandardCharsets.UTF_8);
+        SignatureException e = assertThrows(SignatureException.class,
+                () -> withFach.verify(changed, text("fach-p256-package-sha512.sig"), Namespace.PACKAGE));
+        assertTrue(e.getMessage().contains("does not match"));
+    }
+
+    @Test
+    void infraAndKeylistAcceptOnlyEd25519() throws Exception {
+        // even a trusted P-256 key with a valid signature must not sign the infra manifest (E57, E58)
+        TrustedKey fach = TrustedKey.parse("test_fach", text("fach-p256.pub"));
+        SshSignatureVerifier withFach = new SshSignatureVerifier(TrustAnchors.of(List.of(main, fach)));
+        SignatureException e = assertThrows(SignatureException.class,
+                () -> withFach.verify(message, text("fach-p256-infra-sha512.sig"), Namespace.INFRA));
+        assertTrue(e.getMessage().contains("does not accept"));
+        assertTrue(Namespace.PACKAGE.allows(KeyType.ECDSA_P256));
+        assertFalse(Namespace.INFRA.allows(KeyType.ECDSA_P256));
+        assertFalse(Namespace.KEYLIST.allows(KeyType.ECDSA_P256));
+    }
+
+    @Test
+    void rejectsP256PointNotOnCurve() throws Exception {
+        String line = text("fach-p256.pub").trim();
+        byte[] blob = java.util.Base64.getDecoder().decode(line.split("\\s+")[1]);
+        blob[blob.length - 1] ^= 0x01;
+        String broken = "ecdsa-sha2-nistp256 " + java.util.Base64.getEncoder().encodeToString(blob);
+        SignatureException e = assertThrows(SignatureException.class, () -> TrustedKey.parse("broken", broken));
+        assertTrue(e.getMessage().contains("not on curve"));
+    }
+
+    @Test
+    void rejectsKeyWithWrongLabel() throws Exception {
+        String line = text("fach-p256.pub").trim();
+        String relabelled = "ssh-ed25519 " + line.split("\\s+")[1];
+        assertThrows(SignatureException.class, () -> TrustedKey.parse("relabelled", relabelled));
     }
 
     @Test

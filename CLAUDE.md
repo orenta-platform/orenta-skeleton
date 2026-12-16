@@ -1,7 +1,7 @@
 # CLAUDE.md – orenta-skeleton
 
 Wahrheit ist das Dokument «Orenta: Zielarchitektur» (https://claude.ai/artifact/SABVTmnkuH19WAo2VxPr9J),
-v. a. Regeln R1–R53, Entscheide E1–E58, «Einrichten und Start», Umsetzungsplan.
+v. a. Regeln R1–R55, Entscheide E1–E60, «Einrichten und Start», Umsetzungsplan.
 
 ## Regeln für die Arbeit hier
 

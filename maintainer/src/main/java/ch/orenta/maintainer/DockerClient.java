@@ -41,6 +41,18 @@ final class DockerClient {
         return Optional.of(Json.parseObject(r.body()));
     }
 
+    /** {@code GET /images/<id>/json}; empty if there is no such image. */
+    Optional<Map<String, Object>> inspectImage(String id) throws IOException {
+        Response r = request("GET", "/images/" + URLEncoder.encode(id, StandardCharsets.UTF_8) + "/json", null);
+        if (r.status() == 404) {
+            return Optional.empty();
+        }
+        if (r.status() != 200) {
+            throw new IOException("inspect image " + id + ": HTTP " + r.status());
+        }
+        return Optional.of(Json.parseObject(r.body()));
+    }
+
     Response request(String method, String path, String jsonBody) throws IOException {
         if (path.contains("/exec")) {
             throw new IllegalArgumentException("exec is never used by the maintainer");

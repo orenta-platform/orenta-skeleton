@@ -6,13 +6,16 @@ import ch.orenta.signature.TrustAnchors;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
  * infra-maintainer: the only Orenta component on the raw Docker socket. Fixed code; acts only on the
- * signed manifest; never loads code, never talks to the database (E25). This version observes only.
+ * signed manifest; never loads code, never talks to the database (E25). Every target is observed; for
+ * targets in mode adopt the leader of the pair a/b writes a draft and the secrets file (see
+ * {@link Adopter}), it creates or changes no container yet.
  *
  * <p>Configuration through environment variables:
  * <ul>
@@ -20,6 +23,9 @@ import java.util.Map;
  *   <li>{@code ORENTA_MAINT_STATE}: folder for the last valid manifest</li>
  *   <li>{@code ORENTA_MAINT_DOCKER}: Docker socket, default {@code /var/run/docker.sock}</li>
  *   <li>{@code ORENTA_MAINT_INTERVAL}: seconds between rounds, default 30</li>
+ *   <li>{@code ORENTA_MAINT_ID}: a or b, the name of this maintainer in the pair</li>
+ *   <li>{@code ORENTA_MAINT_SHARED}: folder shared by a and b: leader lock, drafts, journal</li>
+ *   <li>{@code ORENTA_MAINT_SECRETS}: folder for the env files of adopted services</li>
  * </ul>
  */
 public final class Main {
@@ -42,22 +48,56 @@ public final class Main {
                 Path.of(env("ORENTA_MAINT_MANIFEST", "/etc/orenta-maint/infra-manifest.json")),
                 Path.of(env("ORENTA_MAINT_MANIFEST_SIG", "/etc/orenta-maint/infra-manifest.json.sig")),
                 Path.of(env("ORENTA_MAINT_STATE", "/var/lib/orenta-maint")));
-        Observer observer = new Observer(new DockerClient(Path.of(env("ORENTA_MAINT_DOCKER", "/var/run/docker.sock"))));
+        DockerClient docker = new DockerClient(Path.of(env("ORENTA_MAINT_DOCKER", "/var/run/docker.sock")));
+        Observer observer = new Observer(docker);
+        String id = env("ORENTA_MAINT_ID", "a");
+        Path shared = Path.of(env("ORENTA_MAINT_SHARED", "/var/lib/orenta-maint-shared"));
+        Leader leader = new Leader(shared, id);
+        Journal journal = new Journal(shared, id);
+        Adopter adopter = new Adopter(docker, shared,
+                Path.of(env("ORENTA_MAINT_SECRETS", "/opt/projects/secrets/orenta/shared")), journal);
         Duration interval = Duration.ofSeconds(Long.parseLong(env("ORENTA_MAINT_INTERVAL", "30")));
 
         String lastNote = null;
+        Boolean lastLead = null;
         while (true) {
             ManifestStore.Result result = store.load();
             if (!result.note().equals(lastNote)) {
                 log("manifest", Map.of("source", result.source(), "note", result.note()));
                 lastNote = result.note();
             }
+            boolean leads = leader.tryLead();
+            if (!Boolean.valueOf(leads).equals(lastLead)) {
+                log("leader", Map.of("id", id, "leads", leads));
+                lastLead = leads;
+            }
             result.manifest().ifPresent(manifest -> {
                 List<Observer.Status> report = observer.observe(manifest);
+                List<Map<String, Object>> targets = new ArrayList<>();
+                long problems = 0;
+                for (int i = 0; i < report.size(); i++) {
+                    Map<String, Object> t = report.get(i).toMap();
+                    Manifest.Target target = manifest.targets().get(i);
+                    if (target.mode() == Manifest.Mode.ADOPT && leads) {
+                        Adopter.Outcome outcome = adopter.adopt(target, manifest.version(), result.signer());
+                        t.put("draft", outcome.draft());
+                        if (outcome.problem() != null) {
+                            t.put("problem", t.get("problem") == null ? outcome.problem() : t.get("problem") + "; " + outcome.problem());
+                        }
+                        if (outcome.changed()) {
+                            log("adopt", Map.of("target", target.name(), "draft", String.valueOf(outcome.draft())));
+                        }
+                    }
+                    if (t.get("problem") != null) {
+                        problems++;
+                    }
+                    targets.add(t);
+                }
                 Map<String, Object> fields = new LinkedHashMap<>();
                 fields.put("version", manifest.version());
-                fields.put("problems", report.stream().filter(s -> s.problem() != null).count());
-                fields.put("targets", report.stream().map(Observer.Status::toMap).toList());
+                fields.put("leads", leads);
+                fields.put("problems", problems);
+                fields.put("targets", targets);
                 log("status", fields);
             });
             Thread.sleep(interval.toMillis());

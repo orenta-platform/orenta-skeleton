@@ -17,7 +17,12 @@ record Manifest(long version, String issued, Set<String> allowedImages, List<Tar
     enum Mode { OBSERVE, ADOPT, MANAGED, UPDATE }
 
     record Target(String name, Mode mode, String image, String digest, String config, String configSha256,
-                  boolean wanted, Map<String, Object> template) {
+                  boolean wanted, Map<String, Object> template, Set<String> secretEnv, Set<String> plainEnv) {
+
+        Target(String name, Mode mode, String image, String digest, String config, String configSha256,
+               boolean wanted, Map<String, Object> template) {
+            this(name, mode, image, digest, config, configSha256, wanted, template, Set.of(), Set.of());
+        }
 
         Optional<String> configPath() {
             return Optional.ofNullable(config);
@@ -107,7 +112,20 @@ record Manifest(long version, String issued, Set<String> allowedImages, List<Tar
         if (config != null && (configSha256 == null || !SHA256.matcher(configSha256).matches())) {
             throw new IllegalArgumentException(name + ": config_sha256 must be 64 hex characters");
         }
-        return new Target(name, mode, image, digest, config, configSha256, wanted, template);
+        return new Target(name, mode, image, digest, config, configSha256, wanted, template,
+                names(m, "secret_env", name), names(m, "plain_env", name));
+    }
+
+    /** Optional list of variable names; for adopt, {@code secret_env} and {@code plain_env} override the guess by name. */
+    private static Set<String> names(Map<?, ?> m, String key, String target) {
+        Object v = m.get(key);
+        if (v == null) {
+            return Set.of();
+        }
+        if (!(v instanceof List<?> list) || !list.stream().allMatch(String.class::isInstance)) {
+            throw new IllegalArgumentException(target + ": field '" + key + "' must be a list of names");
+        }
+        return Set.copyOf(list.stream().map(String.class::cast).toList());
     }
 
     private static String str(Map<?, ?> m, String key) {

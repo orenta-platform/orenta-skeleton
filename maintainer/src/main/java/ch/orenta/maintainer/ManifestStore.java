@@ -38,7 +38,7 @@ final class ManifestStore {
     }
 
     /** What was loaded and why; {@code manifest} is empty if there is nothing valid at all. */
-    record Result(Optional<Manifest> manifest, String source, String note) {
+    record Result(Optional<Manifest> manifest, String source, String note, String signer) {
     }
 
     Result load() {
@@ -58,7 +58,7 @@ final class ManifestStore {
             }
             if (newVersion == oldVersion) {
                 if (MessageDigest.isEqual(old.bytes(), candidateLoaded.bytes())) {
-                    return new Result(Optional.of(old.manifest()), "state", "unchanged, version " + oldVersion);
+                    return new Result(Optional.of(old.manifest()), "state", "unchanged, version " + oldVersion, old.fingerprint());
                 }
                 return keep(stored, "new manifest rejected: same version " + newVersion + " with other content");
             }
@@ -69,15 +69,17 @@ final class ManifestStore {
             return keep(stored, "new manifest valid but cannot be stored: " + e.getMessage());
         }
         return new Result(Optional.of(candidateLoaded.manifest()), "config",
-                "accepted version " + candidateLoaded.manifest().version() + " signed by " + candidateLoaded.signer());
+                "accepted version " + candidateLoaded.manifest().version() + " signed by " + candidateLoaded.signer(),
+                candidateLoaded.fingerprint());
     }
 
     private Result keep(Optional<Loaded> stored, String note) {
-        return stored.map(s -> new Result(Optional.of(s.manifest()), "state", note + "; keeping version " + s.manifest().version()))
-                .orElseGet(() -> new Result(Optional.empty(), "none", note + "; no valid manifest, doing nothing"));
+        return stored.map(s -> new Result(Optional.of(s.manifest()), "state", note + "; keeping version " + s.manifest().version(),
+                        s.fingerprint()))
+                .orElseGet(() -> new Result(Optional.empty(), "none", note + "; no valid manifest, doing nothing", null));
     }
 
-    private record Loaded(Manifest manifest, byte[] bytes, String signature, String signer) {
+    private record Loaded(Manifest manifest, byte[] bytes, String signature, String signer, String fingerprint) {
     }
 
     /** The stored manifest is verified again on every read; a damaged state file counts as missing. */
@@ -105,7 +107,7 @@ final class ManifestStore {
     private Loaded verifyAndParse(byte[] bytes, String signature) throws SignatureException {
         SshSignatureVerifier.Verified verified = verifier.verify(bytes, signature, Namespace.INFRA);
         Manifest parsed = Manifest.parse(new String(bytes, StandardCharsets.UTF_8));
-        return new Loaded(parsed, bytes, signature, verified.key().name());
+        return new Loaded(parsed, bytes, signature, verified.key().name(), verified.key().fingerprint());
     }
 
     private void persist(Loaded loaded) throws IOException {

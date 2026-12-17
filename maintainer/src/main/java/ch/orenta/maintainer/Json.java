@@ -219,6 +219,40 @@ final class Json {
         return sb.toString();
     }
 
+    /** Indented, one key per line, for files a person reads (drafts). */
+    static String writePretty(Object value) {
+        StringBuilder sb = new StringBuilder();
+        pretty(sb, value, "");
+        return sb.append('\n').toString();
+    }
+
+    private static void pretty(StringBuilder sb, Object value, String indent) {
+        String inner = indent + "  ";
+        if (value instanceof Map<?, ?> map && !map.isEmpty()) {
+            sb.append("{\n");
+            int i = 0;
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                sb.append(inner);
+                quote(sb, String.valueOf(e.getKey()));
+                sb.append(": ");
+                pretty(sb, e.getValue(), inner);
+                sb.append(++i < map.size() ? ",\n" : "\n");
+            }
+            sb.append(indent).append('}');
+        } else if (value instanceof List<?> list && !list.isEmpty()
+                && list.stream().anyMatch(v -> v instanceof Map<?, ?> || v instanceof List<?>)) {
+            sb.append("[\n");
+            for (int i = 0; i < list.size(); i++) {
+                sb.append(inner);
+                pretty(sb, list.get(i), inner);
+                sb.append(i + 1 < list.size() ? ",\n" : "\n");
+            }
+            sb.append(indent).append(']');
+        } else {
+            write(sb, value);
+        }
+    }
+
     private static void write(StringBuilder sb, Object value) {
         if (value == null) {
             sb.append("null");

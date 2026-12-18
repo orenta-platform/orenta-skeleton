@@ -16,7 +16,7 @@ import java.util.Optional;
  * Minimal client for the Docker Engine API over a Unix socket (HTTP/1.1, one connection per request).
  * Only what the maintainer needs; no exec, ever.
  */
-final class DockerClient {
+final class DockerClient implements ContainerEngine {
 
     private static final int MAX_RESPONSE = 16 * 1024 * 1024;
 
@@ -30,7 +30,8 @@ final class DockerClient {
     }
 
     /** {@code GET /containers/<name>/json}; empty if there is no such container. */
-    Optional<Map<String, Object>> inspect(String name) throws IOException {
+    @Override
+    public Optional<Map<String, Object>> inspect(String name) throws IOException {
         Response r = request("GET", "/containers/" + URLEncoder.encode(name, StandardCharsets.UTF_8) + "/json", null);
         if (r.status() == 404) {
             return Optional.empty();
@@ -51,6 +52,74 @@ final class DockerClient {
             throw new IOException("inspect image " + id + ": HTTP " + r.status());
         }
         return Optional.of(Json.parseObject(r.body()));
+    }
+
+    @Override
+    public boolean imageExists(String ref) throws IOException {
+        return inspectImage(ref).isPresent();
+    }
+
+    /** {@code POST /images/create}: the daemon pulls; the stream reports errors in its last lines. */
+    @Override
+    public void pull(String ref) throws IOException {
+        Response r = request("POST", "/images/create?fromImage=" + enc(ref), null);
+        if (r.status() != 200 || r.body().contains("\"error\"")) {
+            throw new IOException("pull " + ref + ": HTTP " + r.status() + " " + tail(r.body()));
+        }
+    }
+
+    @Override
+    public void stop(String name, int seconds) throws IOException {
+        expect(request("POST", "/containers/" + enc(name) + "/stop?t=" + seconds, null), "stop " + name, 204, 304);
+    }
+
+    @Override
+    public void rename(String name, String newName) throws IOException {
+        expect(request("POST", "/containers/" + enc(name) + "/rename?name=" + enc(newName), null),
+                "rename " + name, 204);
+    }
+
+    @Override
+    public String create(String name, Map<String, Object> body) throws IOException {
+        Response r = request("POST", "/containers/create?name=" + enc(name), Json.write(body));
+        expect(r, "create " + name, 201);
+        return String.valueOf(Json.parseObject(r.body()).get("Id"));
+    }
+
+    @Override
+    public void connect(String network, String container, Map<String, Object> endpoint) throws IOException {
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("Container", container);
+        body.put("EndpointConfig", endpoint);
+        expect(request("POST", "/networks/" + enc(network) + "/connect", Json.write(body)), "connect " + network, 200);
+    }
+
+    @Override
+    public void start(String name) throws IOException {
+        expect(request("POST", "/containers/" + enc(name) + "/start", null), "start " + name, 204, 304);
+    }
+
+    @Override
+    public void remove(String name) throws IOException {
+        expect(request("DELETE", "/containers/" + enc(name) + "?force=true", null), "remove " + name, 204);
+    }
+
+    private static void expect(Response r, String what, int... ok) throws IOException {
+        for (int code : ok) {
+            if (r.status() == code) {
+                return;
+            }
+        }
+        throw new IOException(what + ": HTTP " + r.status() + " " + tail(r.body()));
+    }
+
+    private static String tail(String body) {
+        String b = body == null ? "" : body.strip();
+        return b.length() > 300 ? b.substring(b.length() - 300) : b;
+    }
+
+    private static String enc(String s) {
+        return URLEncoder.encode(s, StandardCharsets.UTF_8);
     }
 
     Response request(String method, String path, String jsonBody) throws IOException {

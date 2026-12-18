@@ -15,7 +15,8 @@ import java.util.Map;
  * infra-maintainer: the only Orenta component on the raw Docker socket. Fixed code; acts only on the
  * signed manifest; never loads code, never talks to the database (E25). Every target is observed; for
  * targets in mode adopt the leader of the pair a/b writes a draft and the secrets file (see
- * {@link Adopter}), it creates or changes no container yet.
+ * {@link Adopter}); for targets in mode managed it creates the container from the template, with a
+ * fallback to the old one (see {@link Manager}).
  *
  * <p>Configuration through environment variables:
  * <ul>
@@ -56,6 +57,7 @@ public final class Main {
         Journal journal = new Journal(shared, id);
         Adopter adopter = new Adopter(docker, shared,
                 Path.of(env("ORENTA_MAINT_SECRETS", "/srv/example/secrets")), journal);
+        Manager manager = new Manager(docker, journal, Manager.Patience.DEFAULT, Thread::sleep);
         Duration interval = Duration.ofSeconds(Long.parseLong(env("ORENTA_MAINT_INTERVAL", "30")));
 
         String lastNote = null;
@@ -86,6 +88,19 @@ public final class Main {
                         }
                         if (outcome.changed()) {
                             log("adopt", Map.of("target", target.name(), "draft", String.valueOf(outcome.draft())));
+                        }
+                    }
+                    if (target.mode() == Manifest.Mode.MANAGED && leads) {
+                        Manager.Outcome outcome = manager.reconcile(target, manifest.version(), result.signer());
+                        if (outcome.problem() != null) {
+                            t.put("problem", t.get("problem") == null ? outcome.problem() : t.get("problem") + "; " + outcome.problem());
+                        }
+                        if (outcome.changed()) {
+                            log("managed", Map.of("target", target.name(),
+                                    "result", outcome.problem() == null ? "created" : outcome.problem()));
+                            Observer.Status fresh = observer.observe(target);
+                            t.put("state", fresh.state());
+                            t.put("image", fresh.image());
                         }
                     }
                     if (t.get("problem") != null) {

@@ -27,6 +27,8 @@ import java.util.Map;
  *   <li>{@code ORENTA_MAINT_ID}: a or b, the name of this maintainer in the pair</li>
  *   <li>{@code ORENTA_MAINT_SHARED}: folder shared by a and b: leader lock, drafts, journal</li>
  *   <li>{@code ORENTA_MAINT_SECRETS}: folder for the env files of adopted services</li>
+ *   <li>{@code ORENTA_MAINT_CONFIG_<AREA>}: folder for the configuration files of an area of the manifest,
+ *       e.g. {@code ORENTA_MAINT_CONFIG_TRAEFIK} for the dynamic configuration of Traefik (E50)</li>
  * </ul>
  */
 public final class Main {
@@ -58,6 +60,13 @@ public final class Main {
         Adopter adopter = new Adopter(docker, shared,
                 Path.of(env("ORENTA_MAINT_SECRETS", "/srv/example/secrets")), journal);
         Manager manager = new Manager(docker, journal, Manager.Patience.DEFAULT, Thread::sleep);
+        Map<String, Path> configAreas = new LinkedHashMap<>();
+        System.getenv().forEach((k, v) -> {
+            if (k.startsWith("ORENTA_MAINT_CONFIG_") && !v.isBlank()) {
+                configAreas.put(k.substring("ORENTA_MAINT_CONFIG_".length()).toLowerCase().replace('_', '-'), Path.of(v));
+            }
+        });
+        ConfigWriter configWriter = new ConfigWriter(configAreas, journal);
         Duration interval = Duration.ofSeconds(Long.parseLong(env("ORENTA_MAINT_INTERVAL", "30")));
 
         String lastNote = null;
@@ -108,11 +117,24 @@ public final class Main {
                     }
                     targets.add(t);
                 }
+                Map<String, Object> filesStatus = new LinkedHashMap<>();
+                filesStatus.put("listed", manifest.files().size());
+                if (leads) {
+                    ConfigWriter.Outcome files = configWriter.reconcile(manifest, result.signer());
+                    if (files.changed()) {
+                        log("files", Map.of("written", files.written(), "removed", files.removed()));
+                    }
+                    if (files.problem() != null) {
+                        filesStatus.put("problem", files.problem());
+                        problems++;
+                    }
+                }
                 Map<String, Object> fields = new LinkedHashMap<>();
                 fields.put("version", manifest.version());
                 fields.put("leads", leads);
                 fields.put("problems", problems);
                 fields.put("targets", targets);
+                fields.put("files", filesStatus);
                 log("status", fields);
             });
             Thread.sleep(interval.toMillis());

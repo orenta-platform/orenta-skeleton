@@ -12,9 +12,25 @@ import java.util.regex.Pattern;
  * The signed manifest of the infrastructure (namespace orenta-infra). It alone decides what the
  * maintainer may touch; anything not listed is left alone.
  */
-record Manifest(long version, String issued, Set<String> allowedImages, List<Target> targets) {
+record Manifest(long version, String issued, Set<String> allowedImages, List<Target> targets, List<ConfigFile> files) {
+
+    Manifest(long version, String issued, Set<String> allowedImages, List<Target> targets) {
+        this(version, issued, allowedImages, targets, List.of());
+    }
 
     enum Mode { OBSERVE, ADOPT, MANAGED, UPDATE }
+
+    /**
+     * A configuration file of a shared service that Orenta may not switch itself (E50), e.g. the routes for
+     * api and /mcp in the dynamic configuration of Traefik. {@code area} names a folder the maintainer has
+     * mounted; the name always starts with {@code orenta-}, so files of others in that folder stay untouched.
+     */
+    record ConfigFile(String area, String name, String content) {
+    }
+
+    static final Pattern AREA = Pattern.compile("[a-z][a-z0-9-]{0,30}");
+    static final Pattern FILE_NAME = Pattern.compile("orenta-[a-z0-9][a-z0-9-]{0,60}\\.(yml|yaml|toml|conf|json)");
+    static final int MAX_FILE = 64 * 1024;
 
     record Target(String name, Mode mode, String image, String digest, String config, String configSha256,
                   boolean wanted, Map<String, Object> template, Set<String> secretEnv, Set<String> plainEnv) {
@@ -72,7 +88,39 @@ record Manifest(long version, String issued, Set<String> allowedImages, List<Tar
             }
             targets.add(t);
         }
-        return new Manifest(version, issued, Set.copyOf(allowed), List.copyOf(targets));
+        List<ConfigFile> files = new ArrayList<>();
+        if (root.get("files") instanceof List<?> rawFiles) {
+            Set<String> seen = new HashSet<>();
+            for (Object raw : rawFiles) {
+                ConfigFile f = file(raw);
+                if (!seen.add(f.area() + "/" + f.name())) {
+                    throw new IllegalArgumentException("file '" + f.area() + "/" + f.name() + "' is listed twice");
+                }
+                files.add(f);
+            }
+        } else if (root.containsKey("files")) {
+            throw new IllegalArgumentException("field 'files' must be a list");
+        }
+        return new Manifest(version, issued, Set.copyOf(allowed), List.copyOf(targets), List.copyOf(files));
+    }
+
+    private static ConfigFile file(Object raw) {
+        if (!(raw instanceof Map<?, ?> m)) {
+            throw new IllegalArgumentException("every file must be an object");
+        }
+        String area = str(m, "area");
+        String name = str(m, "name");
+        String content = m.get("content") instanceof String c ? c : null;
+        if (area == null || !AREA.matcher(area).matches()) {
+            throw new IllegalArgumentException("file has no valid area: " + area);
+        }
+        if (name == null || !FILE_NAME.matcher(name).matches()) {
+            throw new IllegalArgumentException("file name must be orenta-<name>.<yml|yaml|toml|conf|json>, got: " + name);
+        }
+        if (content == null || content.length() > MAX_FILE) {
+            throw new IllegalArgumentException(name + ": content must be text of at most " + MAX_FILE + " characters");
+        }
+        return new ConfigFile(area, name, content);
     }
 
     @SuppressWarnings("unchecked")

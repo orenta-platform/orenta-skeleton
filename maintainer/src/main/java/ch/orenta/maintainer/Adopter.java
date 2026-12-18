@@ -51,6 +51,12 @@ final class Adopter {
 
     private final DockerClient docker;
     private final Path draftsDir;
+    /** A password given on a command line (healthcheck, cmd, entrypoint); a $VAR or $(...) reference is fine. */
+    private static final Pattern COMMAND_PASSWORD = Pattern.compile(
+            "(?i)(?:^|\\s)(?:-P|--pass|--password|--requirepass)\\s+(\"[^\"]*\"|'[^']*'|\\S+)"
+                    + "|redis-cli\\b[^|;&]*?\\s-a\\s+(\"[^\"]*\"|'[^']*'|\\S+)"
+                    + "|(?:password|passwd|pwd|pass)=([^\\s'\"&]+)");
+
     private final Path secretsDir;
     private final Journal journal;
 
@@ -167,6 +173,15 @@ final class Adopter {
         putIfDiffers(template, "user", blankToNull(config.get("User")), blankToNull(imageConfig.get("User")));
         putIfDiffers(template, "working_dir", blankToNull(config.get("WorkingDir")), blankToNull(imageConfig.get("WorkingDir")));
         putIfDiffers(template, "healthcheck", config.get("Healthcheck"), imageConfig.get("Healthcheck"));
+        for (String key : List.of("entrypoint", "cmd", "healthcheck")) {
+            if (template.containsKey(key) && holdsCommandPassword(template.get(key))) {
+                template.remove(key);
+                String field = key.equals("healthcheck") ? "Config.Healthcheck" : "Config." + Character.toUpperCase(key.charAt(0)) + key.substring(1);
+                notTaken.add(field + " (holds a password on the command line)");
+                notes.add(key + " holds a password on the command line and was left out; read it from a file "
+                        + "(e.g. a read-only bind from the secrets folder) and add " + key + " to the template by hand");
+            }
+        }
         if (config.get("StopSignal") != null && !Objects.equals(config.get("StopSignal"), imageConfig.get("StopSignal"))) {
             template.put("stop_signal", config.get("StopSignal"));
         }
@@ -340,6 +355,20 @@ final class Adopter {
         document.put("notes", notes);
         document.put("manifest", manifest);
         return new Draft(document, secrets);
+    }
+
+    /** True if a command holds a literal password; references like $VAR or "$(cat file)" do not count. */
+    static boolean holdsCommandPassword(Object command) {
+        Object c = command instanceof Map<?, ?> hc ? hc.get("Test") : command;
+        String line = c instanceof List<?> l ? String.join(" ", l.stream().map(String::valueOf).toList()) : String.valueOf(c);
+        var m = COMMAND_PASSWORD.matcher(line);
+        while (m.find()) {
+            String value = m.group(1) != null ? m.group(1) : m.group(2) != null ? m.group(2) : m.group(3);
+            if (!value.replaceAll("^[\"']", "").startsWith("$")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean isSecret(Manifest.Target target, String name, String value) {

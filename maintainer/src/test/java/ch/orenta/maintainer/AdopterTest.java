@@ -136,4 +136,29 @@ class AdopterTest {
             assertTrue(fake.requests.stream().noneMatch(r -> !r.startsWith("GET ")), "adopt only reads from docker");
         }
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void passwordInHealthcheckIsLeftOut() {
+        String container = CONTAINER.replace("\"Cmd\":[\"mosquitto\"",
+                "\"Healthcheck\":{\"Test\":[\"CMD-SHELL\",\"mosquitto_sub -t x -u hc -P s3cr3t -W 3 || exit 1\"]},"
+                        + "\"Cmd\":[\"mosquitto\"");
+        Adopter.Draft d = Adopter.draft(adopt("example-mosquitto-1"), Json.parseObject(container),
+                Json.parseObject(IMAGE), dir.resolve("x.env"));
+        String json = Json.write(d.document());
+        assertFalse(json.contains("s3cr3t"), "password from a command must never be in the draft");
+        Map<String, Object> entry = (Map<String, Object>) ((Map<String, Object>) d.document().get("manifest")).get("target");
+        assertNull(((Map<String, Object>) entry.get("template")).get("healthcheck"));
+        assertTrue(((List<String>) d.document().get("not_taken")).contains("Config.Healthcheck (holds a password on the command line)"));
+    }
+
+    @Test
+    void commandPasswordDetection() {
+        assertTrue(Adopter.holdsCommandPassword(List.of("CMD-SHELL", "mosquitto_sub -u hc -P s3cr3t")));
+        assertTrue(Adopter.holdsCommandPassword(List.of("redis-server", "--requirepass", "hunter2")));
+        assertTrue(Adopter.holdsCommandPassword(List.of("CMD", "curl", "http://x/?password=abc")));
+        assertFalse(Adopter.holdsCommandPassword(List.of("CMD-SHELL", "mosquitto_sub -u hc -P \"$(cat /run/secrets/hc)\"")));
+        assertFalse(Adopter.holdsCommandPassword(List.of("CMD-SHELL", "redis-cli -a $REDIS_PASSWORD ping")));
+        assertFalse(Adopter.holdsCommandPassword(List.of("mosquitto", "-c", "/mosquitto/config/mosquitto.conf")));
+    }
 }

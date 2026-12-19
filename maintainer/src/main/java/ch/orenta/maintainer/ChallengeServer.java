@@ -12,6 +12,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * Answers the HTTP-01 challenge while a certificate is issued, and nothing else: only GET on
  * {@code /.well-known/acme-challenge/<token>} for tokens published right now. It runs only for the minutes of the
  * certificate window (E71); outside it the maintainer listens on no port.
+ *
+ * <p>It binds to all interfaces on purpose: the route on time sends Traefik to this maintainer by its container
+ * name over the window network, and the address on that network is not known beforehand. That is acceptable
+ * because the port is open only during the certificate window and answers only tokens published right now.
  */
 final class ChallengeServer implements AutoCloseable, AcmeClient.Publisher {
 

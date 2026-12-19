@@ -170,7 +170,11 @@ final class AcmeClient {
         return t.length() > 300 ? t.substring(0, 300) : t;
     }
 
-    /** The real HTTP over the JDK client; only to https URLs given by the directory. */
+    /**
+     * The real HTTP over the JDK client; only to https URLs given by the directory. The image is FROM scratch and
+     * has no CA files on purpose: the Native Image build embeds the TrustStore at build time, so the JDK client
+     * still verifies the ACME server's certificate.
+     */
     static Http jdkHttp() {
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20))
                 .followRedirects(HttpClient.Redirect.NEVER).build();

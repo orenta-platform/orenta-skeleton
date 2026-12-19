@@ -21,7 +21,7 @@ v. a. Regeln R1–R68, Entscheide E1–E74, Korrekturen, «Einrichten und Start�
 1. Die fünf Fragen (R46) für das, was ansteht, selbst beantworten: was, mit wem zugleich, wo, wann, wodurch bzw. womit.
 2. Jede Antwort an der Quelle belegen, nicht aus dem Gedächtnis oder einer lokalen Kopie: Konfiguration und Labels
    der Container (`stack_file`), `containers`, `maintainer_status`, `maintainer_journal`, GitHub (frisch geholt),
-   das Buch im Wortlaut.
+   das Buch im Wortlaut und die Datenbank (bis MVP 1 halten die Repos die Quelle als Behelf, E72).
 3. Fragen nur, was danach offen bleibt. In der Frage nennen, was geprüft wurde und wo.
 4. Aufträge an Agenten enthalten die Regeln und Belege im Wortlaut, auf die sie sich stützen sollen (E73, R63).
 5. Abläufe stehen in den Repos (z. B. orenta-infra `docs/ausrollen.md`) und werden Schritt für Schritt abgehakt.

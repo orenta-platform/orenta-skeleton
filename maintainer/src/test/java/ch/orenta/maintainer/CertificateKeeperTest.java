@@ -106,9 +106,14 @@ class CertificateKeeperTest {
 
     /** A self-signed certificate for the key, built by hand at run time; no key is kept anywhere. */
     static String selfSigned(KeyPair key) throws Exception {
+        return selfSigned(key, "261219120000Z", "361216120000Z");
+    }
+
+    /** The same with a validity of our own choosing (UTCTime strings). */
+    static String selfSigned(KeyPair key, String notBefore, String notAfter) throws Exception {
         byte[] name = Csr.seq(Csr.set(Csr.seq(OID_CN, Csr.tlv(0x0c, "wartung.example.ch".getBytes(StandardCharsets.UTF_8)))));
-        byte[] validity = Csr.seq(Csr.tlv(0x17, "261219120000Z".getBytes(StandardCharsets.US_ASCII)),
-                Csr.tlv(0x17, "361216120000Z".getBytes(StandardCharsets.US_ASCII)));
+        byte[] validity = Csr.seq(Csr.tlv(0x17, notBefore.getBytes(StandardCharsets.US_ASCII)),
+                Csr.tlv(0x17, notAfter.getBytes(StandardCharsets.US_ASCII)));
         byte[] tbs = Csr.seq(Csr.tlv(0xa0, new byte[] {0x02, 0x01, 0x02}), new byte[] {0x02, 0x01, 0x01}, ALGORITHM, name,
                 validity, name, key.getPublic().getEncoded());
         byte[] sig = Jws.es256Der(key.getPrivate(), tbs);

@@ -21,13 +21,15 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 /**
  * Keeps the certificate of the maintenance port valid (E71). While Traefik is healthy and the certificate is due
- * (missing, older than {@code renew_days}, or less than a week left) the leader opens the certificate window:
+ * (missing, older than {@code renew_days}, or less than {@code min_valid_days} left, or its answers to the five
+ * questions of R46 differ from the manifest) the leader opens the certificate window:
  * it attaches itself to the network named in the manifest, writes a route on time for the challenge path into
  * Traefik's folder, answers the HTTP-01 challenge, stores key and certificate, and removes the route and detaches
  * again in every case. A failure waits six hours before the next try, so the ACME server is not pressed.
@@ -37,7 +39,7 @@ final class CertificateKeeper {
 
     static final String ROUTE_FILE = Manifest.OWN_PREFIX + "acme.yml";
     static final Duration BACKOFF = Duration.ofHours(6);
-    static final Duration MIN_LEFT = Duration.ofDays(7);
+    static final String ANSWERS_SUFFIX = ".answers.json";
 
     /** Time Traefik needs to pick up the route file through its file provider before the CA is told to validate. */
     static final long ROUTE_SETTLE_MILLIS = 10_000;
@@ -59,6 +61,7 @@ final class CertificateKeeper {
     private final AcmeClient.Sleeper sleeper;
     private final Clock clock;
     private final Journal journal;
+    private boolean notInFrameJournaled;
 
     CertificateKeeper(Path dir, Map<String, Path> areas, NetworkWindows windows, ContainerEngine docker, String self,
                       AcmeClient.Http http, ServerFactory servers, AcmeClient.Sleeper sleeper, Clock clock, Journal journal) {
@@ -89,13 +92,91 @@ final class CertificateKeeper {
     }
 
     boolean due(Manifest.Certificate c, Optional<X509Certificate> cert) {
+        return dueReason(c, cert).isPresent();
+    }
+
+    /**
+     * Why the certificate is due, or empty if nothing is to be done (R70, E68). The answers kept next to the
+     * certificate are checked first against the frame (what, with whom), then the time (when).
+     */
+    Optional<String> dueReason(Manifest.Certificate c, Optional<X509Certificate> cert) {
         if (cert.isEmpty()) {
-            return true;
+            return Optional.of("no certificate for " + c.name());
+        }
+        Optional<Map<String, Object>> answers = answers(c.name());
+        if (answers.isEmpty()) {
+            return Optional.of("answers file " + c.name() + ANSWERS_SUFFIX + " is missing or unreadable");
+        }
+        if (!sha256(dir.resolve(c.name() + ".crt")).equals(answers.get().get("crt_sha256"))) {
+            return Optional.of("answers file " + c.name() + ANSWERS_SUFFIX + " does not belong to the current certificate");
+        }
+        if (!c.name().equals(answers.get().get("was"))) {
+            return Optional.of("name changed: certificate was made for " + answers.get().get("was") + ", frame says " + c.name());
+        }
+        if (!c.acmeDirectory().equals(answers.get().get("mit_wem"))) {
+            return Optional.of("acme_directory changed: certificate was issued through " + answers.get().get("mit_wem")
+                    + ", frame says " + c.acmeDirectory());
         }
         Instant now = clock.instant();
         Instant notBefore = cert.get().getNotBefore().toInstant();
         Instant notAfter = cert.get().getNotAfter().toInstant();
-        return !now.isBefore(notBefore.plus(Duration.ofDays(c.renewDays()))) || now.plus(MIN_LEFT).isAfter(notAfter);
+        if (!now.isBefore(notBefore.plus(Duration.ofDays(c.renewDays())))) {
+            return Optional.of("older than renew_days " + c.renewDays());
+        }
+        if (now.plus(Duration.ofDays(c.minValidDays())).isAfter(notAfter)) {
+            return Optional.of("less than min_valid_days " + c.minValidDays() + " left");
+        }
+        return Optional.empty();
+    }
+
+    /** The answers the certificate holds (R70), if the file is there and readable. */
+    Optional<Map<String, Object>> answers(String name) {
+        try {
+            Path f = dir.resolve(name + ANSWERS_SUFFIX);
+            return Files.isRegularFile(f) ? Optional.of(Json.parseObject(Files.readString(f))) : Optional.empty();
+        } catch (IOException | RuntimeException e) {
+            return Optional.empty();
+        }
+    }
+
+    private static byte[] sha256Bytes(byte[] bytes) {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** SHA-256 of a file in hex, or an empty string if it cannot be read. */
+    static String sha256(Path file) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(Files.readAllBytes(file)));
+        } catch (IOException | GeneralSecurityException e) {
+            return "";
+        }
+    }
+
+    private String answersJson(Manifest manifest, Manifest.Certificate c, X509Certificate fresh, String chain) {
+        Map<String, Object> where = new LinkedHashMap<>();
+        where.put("ablage", dir.toString());
+        where.put("route_area", c.routeArea());
+        Map<String, Object> when = new LinkedHashMap<>();
+        when.put("not_before", fresh.getNotBefore().toInstant().toString());
+        when.put("not_after", fresh.getNotAfter().toInstant().toString());
+        Map<String, Object> by = new LinkedHashMap<>();
+        by.put("manifest_version", manifest.version());
+        by.put("werkzeug", "infra-maintainer");
+        by.put("werkzeug_version", Main.VERSION);
+        Map<String, Object> a = new LinkedHashMap<>();
+        a.put("was", c.name());
+        a.put("mit_wem", c.acmeDirectory());
+        a.put("wo", where);
+        a.put("wann", when);
+        a.put("wodurch", by);
+        // ties the answers to the certificate they were made for, so that a crash cannot leave them next to another one
+        a.put("crt_sha256", java.util.HexFormat.of().formatHex(sha256Bytes(chain.getBytes(StandardCharsets.US_ASCII))));
+        return Json.writePretty(a);
     }
 
     Outcome maybeRenew(Manifest manifest, String actor) {
@@ -103,10 +184,12 @@ final class CertificateKeeper {
         if (c == null) {
             return new Outcome("none", null, null);
         }
+        notInFrameJournaled = false;
         completePending(c.name());
         Optional<X509Certificate> cert = current(c.name());
         String notAfter = cert.map(x -> x.getNotAfter().toInstant().toString()).orElse(null);
-        if (!due(c, cert)) {
+        Optional<String> reason = dueReason(c, cert);
+        if (reason.isEmpty()) {
             return new Outcome("valid", notAfter, null);
         }
         Optional<Instant> failed = lastFailure();
@@ -120,12 +203,19 @@ final class CertificateKeeper {
         if (area == null || !Files.isDirectory(area)) {
             return new Outcome("failed", notAfter, "no folder mounted for route area '" + c.routeArea() + "'");
         }
+        journal(manifest, actor, "certificate due", c.name(), Map.of("reason", reason.get()));
         try {
             String chain = renew(manifest, actor, c, area);
             X509Certificate fresh = (X509Certificate) CertificateFactory.getInstance("X.509")
                     .generateCertificate(new ByteArrayInputStream(chain.getBytes(StandardCharsets.US_ASCII)));
             String until = fresh.getNotAfter().toInstant().toString();
             journal(manifest, actor, "certificate issued", c.name(), Map.of("not_after", until));
+            if (cert.isPresent()) {
+                // The old certificate is not revoked (R70): it is replaced, and the journal says by whom.
+                journal(manifest, actor, "certificate replaced", c.name(), Map.of("not_revoked", true,
+                        "old_issuer", cert.get().getIssuerX500Principal().getName(),
+                        "new_issuer", fresh.getIssuerX500Principal().getName()));
+            }
             Files.deleteIfExists(dir.resolve("last-failure"));
             return new Outcome("renewed", until, null);
         } catch (IOException | GeneralSecurityException | RuntimeException e) {
@@ -161,21 +251,28 @@ final class CertificateKeeper {
             Path crt = dir.resolve(c.name() + ".crt");
             Path keyNew = key.resolveSibling(key.getFileName() + ".new");
             Path crtNew = crt.resolveSibling(crt.getFileName() + ".new");
+            // The answers file (R70) is the third member of the set: staged with the pair, promoted between crt
+            // and key, so that a crash after the crt leaves the new answers and the key as .key.new.
+            Path answers = dir.resolve(c.name() + ANSWERS_SUFFIX);
+            Path answersNew = answers.resolveSibling(answers.getFileName() + ".new");
+            X509Certificate fresh = (X509Certificate) CertificateFactory.getInstance("X.509")
+                    .generateCertificate(new ByteArrayInputStream(chain.getBytes(StandardCharsets.US_ASCII)));
             boolean crtReplaced = false;
             try {
                 stage(key, pem("PRIVATE KEY", certKey.getPrivate().getEncoded()));
                 stage(crt, chain);
+                stage(answers, answersJson(manifest, c, fresh, chain));
                 promote(crtNew, crt);
                 crtReplaced = true;
+                promote(answersNew, answers);
                 promote(keyNew, key);
             } catch (IOException | RuntimeException e) {
-                if (!crtReplaced) {
-                    for (Path p : List.of(keyNew, crtNew)) {
-                        try {
-                            Files.deleteIfExists(p);
-                        } catch (IOException again) {
-                            e.addSuppressed(again);
-                        }
+                List<Path> leftovers = crtReplaced ? List.of(answersNew) : List.of(keyNew, crtNew, answersNew);
+                for (Path p : leftovers) {
+                    try {
+                        Files.deleteIfExists(p);
+                    } catch (IOException again) {
+                        e.addSuppressed(again);
                     }
                 }
                 throw e;
@@ -267,6 +364,7 @@ final class CertificateKeeper {
         Path keyNew = dir.resolve(name + ".key.new");
         Path crtNew = dir.resolve(name + ".crt.new");
         try {
+            completeAnswers(name);
             if (Files.exists(keyNew) && Files.exists(crtNew)) {
                 Files.delete(keyNew);
                 Files.delete(crtNew);
@@ -282,6 +380,28 @@ final class CertificateKeeper {
             }
         } catch (IOException e) {
             Main.log("certificate", Map.of("problem", "pending files: " + e.getMessage()));
+        }
+    }
+
+    /**
+     * Staged answers are taken over only if they belong to the current crt (crash between the renames of a renewal);
+     * otherwise they are dropped. Answers that do not fit the crt anyway make the certificate due (see dueReason).
+     */
+    private void completeAnswers(String name) throws IOException {
+        Path staged = dir.resolve(name + ANSWERS_SUFFIX + ".new");
+        if (!Files.exists(staged)) {
+            return;
+        }
+        boolean fits;
+        try {
+            fits = sha256(dir.resolve(name + ".crt")).equals(Json.parseObject(Files.readString(staged)).get("crt_sha256"));
+        } catch (RuntimeException e) {
+            fits = false;
+        }
+        if (fits) {
+            promote(staged, dir.resolve(name + ANSWERS_SUFFIX));
+        } else {
+            Files.delete(staged);
         }
     }
 
@@ -371,7 +491,56 @@ final class CertificateKeeper {
         }
     }
 
+    /**
+     * The frame names no certificate any more (R70: taken back where the effect allows). A route on time and an open
+     * certificate window of this maintainer are removed; key, certificate and answers stay, they cannot be taken back
+     * and the owner decides about them. Returns "not in frame" if a certificate lies in the folder, else "none".
+     * The journal gets one line per start.
+     */
+    Outcome withdraw(Manifest manifest, String actor) {
+        List<String> names = new java.util.ArrayList<>();
+        try (var list = Files.isDirectory(dir) ? Files.list(dir) : java.util.stream.Stream.<Path>empty()) {
+            list.map(p -> p.getFileName().toString()).filter(n -> n.endsWith(".crt"))
+                    .forEach(n -> names.add(n.substring(0, n.length() - 4)));
+        } catch (IOException e) {
+            return new Outcome("none", null, null);
+        }
+        if (names.isEmpty()) {
+            return new Outcome("none", null, null);
+        }
+        java.util.Collections.sort(names);
+        String name = names.get(0);
+        Map<String, Object> detail = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, Path> area : areas.entrySet()) {
+            try {
+                if (Files.deleteIfExists(area.getValue().resolve(ROUTE_FILE))) {
+                    detail.put("route_removed", area.getKey() + "/" + ROUTE_FILE);
+                    journal(manifest, actor, "route on time removed", area.getKey() + "/" + ROUTE_FILE, Map.of("name", name));
+                }
+            } catch (IOException e) {
+                return new Outcome("not in frame", null, "route on time not removed: " + e.getMessage());
+            }
+        }
+        try {
+            for (NetworkWindows.Window w : windows.open()) {
+                if (w.purpose().equals("certificate") && w.container().equals(self)) {
+                    windows.close(manifest, actor, "certificate", "certificate no longer in the frame");
+                    detail.put("window_closed", w.network());
+                    break;
+                }
+            }
+        } catch (IOException e) {
+            return new Outcome("not in frame", null, "certificate window not closed: " + e.getMessage());
+        }
+        detail.put("files_kept", files(name));
+        if (!notInFrameJournaled) {
+            notInFrameJournaled = true;
+            journal(manifest, actor, "certificate not in frame", name, detail);
+        }
+        return new Outcome("not in frame", current(name).map(x -> x.getNotAfter().toInstant().toString()).orElse(null), null);
+    }
+
     static List<String> files(String name) {
-        return List.of(name + ".key", name + ".crt", "account.key", "account.pub");
+        return List.of(name + ".key", name + ".crt", name + ANSWERS_SUFFIX, "account.key", "account.pub");
     }
 }

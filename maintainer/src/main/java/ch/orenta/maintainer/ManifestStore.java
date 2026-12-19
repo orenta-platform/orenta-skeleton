@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -29,8 +30,16 @@ final class ManifestStore {
     private final Path candidate;
     private final Path candidateSig;
     private final Path stateDir;
+    private final Journal journal;
+    /** What was journaled last in this process; a repeated outcome (E68: no new reason) writes no second line. */
+    private String lastJournaled;
 
     ManifestStore(SshSignatureVerifier verifier, Path candidate, Path candidateSig, Path stateDir) {
+        this(verifier, candidate, candidateSig, stateDir, null);
+    }
+
+    ManifestStore(SshSignatureVerifier verifier, Path candidate, Path candidateSig, Path stateDir, Journal journal) {
+        this.journal = journal;
         this.verifier = verifier;
         this.candidate = candidate;
         this.candidateSig = candidateSig;
@@ -41,36 +50,125 @@ final class ManifestStore {
     record Result(Optional<Manifest> manifest, String source, String note, String signer) {
     }
 
+    /**
+     * Loads the manifest to act on and journals the outcome (R70): every acceptance, every rejection with its
+     * reason, and an unchanged state only the first time after the start or when it differs from the last line.
+     */
     Result load() {
         Optional<Loaded> stored = readState();
+        Journaled outcome = new Journaled();
+        Result result = decide(stored, outcome);
+        record(stored, outcome, result);
+        return result;
+    }
+
+    /** What {@link #decide} found out for the journal. */
+    private static final class Journaled {
+        String kind;
+        String reason;
+        Long candidateVersion;
+        String candidateSha;
+    }
+
+    private Result decide(Optional<Loaded> stored, Journaled j) {
+        j.candidateSha = candidateSha();
         Loaded candidateLoaded;
         try {
             candidateLoaded = readStrict(candidate, candidateSig);
         } catch (Exception e) {
+            j.kind = "rejected";
+            j.reason = String.valueOf(e.getMessage());
             return keep(stored, "new manifest rejected: " + e.getMessage());
         }
+        j.candidateVersion = candidateLoaded.manifest().version();
         if (stored.isPresent()) {
             Loaded old = stored.get();
             long oldVersion = old.manifest().version();
             long newVersion = candidateLoaded.manifest().version();
             if (newVersion < oldVersion) {
+                j.kind = "rejected";
+                j.reason = "older version " + newVersion + " than " + oldVersion;
                 return keep(stored, "new manifest rejected: version " + newVersion + " is lower than " + oldVersion);
             }
             if (newVersion == oldVersion) {
                 if (MessageDigest.isEqual(old.bytes(), candidateLoaded.bytes())) {
+                    j.kind = "unchanged";
                     return new Result(Optional.of(old.manifest()), "state", "unchanged, version " + oldVersion, old.fingerprint());
                 }
+                j.kind = "rejected";
+                j.reason = "same version " + newVersion + " with other content";
                 return keep(stored, "new manifest rejected: same version " + newVersion + " with other content");
             }
         }
         try {
             persist(candidateLoaded);
         } catch (IOException e) {
+            j.kind = "rejected";
+            j.reason = "valid but cannot be stored: " + e.getMessage();
             return keep(stored, "new manifest valid but cannot be stored: " + e.getMessage());
         }
+        j.kind = "accepted";
         return new Result(Optional.of(candidateLoaded.manifest()), "config",
                 "accepted version " + candidateLoaded.manifest().version() + " signed by " + candidateLoaded.signer(),
                 candidateLoaded.fingerprint());
+    }
+
+    private String candidateSha() {
+        try {
+            return Files.isRegularFile(candidate) ? HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(candidate))) : null;
+        } catch (IOException | java.security.NoSuchAlgorithmException e) {
+            return null;
+        }
+    }
+
+    /** One journal line per outcome (tool "manifest", cause "manifest N"); no values of secrets, only versions and hashes. */
+    private void record(Optional<Loaded> stored, Journaled j, Result result) {
+        if (journal == null) {
+            return;
+        }
+        long inForce = result.manifest().map(Manifest::version).orElse(0L);
+        long oldVersion = stored.map(s -> s.manifest().version()).orElse(0L);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        String what;
+        String actor = result.signer() == null ? "none" : result.signer();
+        switch (j.kind == null ? "rejected" : j.kind) {
+            case "accepted" -> {
+                what = "manifest accepted";
+                detail.put("old_version", oldVersion);
+                detail.put("new_version", inForce);
+                detail.put("sha256", j.candidateSha);
+                detail.put("key", actor);
+            }
+            case "unchanged" -> {
+                what = "manifest unchanged";
+                detail.put("version", inForce);
+                detail.put("sha256", j.candidateSha);
+                detail.put("key", actor);
+            }
+            default -> {
+                what = "manifest rejected";
+                detail.put("reason", j.reason == null ? result.note() : j.reason);
+                detail.put("old_version", oldVersion);
+                if (j.candidateVersion != null) {
+                    detail.put("new_version", j.candidateVersion);
+                }
+                if (j.candidateSha != null) {
+                    detail.put("sha256", j.candidateSha);
+                }
+                detail.put("kept_version", inForce);
+            }
+        }
+        String key = what + "|" + detail;
+        if (key.equals(lastJournaled)) {
+            return;
+        }
+        try {
+            journal.append(new Journal.Entry(what, "manifest", inForce, actor, "manifest", detail));
+            lastJournaled = key;
+        } catch (IOException e) {
+            Main.log("journal", Map.of("problem", String.valueOf(e.getMessage())));
+        }
     }
 
     private Result keep(Optional<Loaded> stored, String note) {

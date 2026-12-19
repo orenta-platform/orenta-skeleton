@@ -15,3 +15,4 @@ v. a. Regeln R1–R59, Entscheide E1–E62, «Einrichten und Start», Umsetzungs
 - Signiert wird nur vom Eigentümer mit `ssh-keygen -Y sign` vom Stick (E22, R42), Pakete eines Fachmoduls auch mit einem Fachschlüssel in dessen Geltungsbereich, über den Signierdienst auf dem Desktop (E57, E58); nie in CI.
 - Images: Native Image statisch mit musl, `FROM scratch`, cosign keyless im Bau-Workflow (R13, E30).
 - docker und ssh auf Mac und Flatcar macht der Betreiber, nicht Claude (E26).
+- Im öffentlichen Repo stehen keine Werte einer Installation (R68): keine Mailadressen, Adressen, Hostnamen, Pfade des Hosts; CI prüft das (check-public.sh).

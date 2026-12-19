@@ -9,6 +9,18 @@ permissions:
   contents: read
 
 jobs:
+  check-public:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: No values of an installation in the public repo (R68)
+        run: |
+          base=""
+          if [ "${{ github.event_name }}" = "pull_request" ]; then base="origin/${{ github.base_ref }}"; fi
+          bash .github/scripts/check-public.sh "$base"
+
   verify:
     runs-on: ubuntu-24.04
     steps:

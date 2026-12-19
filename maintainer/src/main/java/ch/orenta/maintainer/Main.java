@@ -61,8 +61,16 @@ public final class Main {
         Path shared = Path.of(env("ORENTA_MAINT_SHARED", "/var/lib/orenta-maint-shared"));
         Leader leader = new Leader(shared, id);
         Journal journal = new Journal(shared, id);
+        Path secretsDir;
+        try {
+            secretsDir = Path.of(required("ORENTA_MAINT_SECRETS"));
+        } catch (IllegalStateException e) {
+            log("fatal", Map.of("message", e.getMessage()));
+            System.exit(2);
+            return;
+        }
         Adopter adopter = new Adopter(docker, shared,
-                Path.of(env("ORENTA_MAINT_SECRETS", "/srv/example/secrets")), journal);
+                secretsDir, journal);
         Manager manager = new Manager(docker, journal, Manager.Patience.DEFAULT, Thread::sleep);
         Map<String, Path> configAreas = new LinkedHashMap<>();
         System.getenv().forEach((k, v) -> {
@@ -181,6 +189,15 @@ public final class Main {
     private static String env(String name, String fallback) {
         String value = System.getenv(name);
         return value == null || value.isBlank() ? fallback : value;
+    }
+
+    /** A value of the installation: no default in code, the maintainer refuses to start without it (R68). */
+    static String required(String name) {
+        String value = System.getenv(name);
+        if (value == null || value.isBlank()) {
+            throw new IllegalStateException("required environment variable " + name + " is missing or blank");
+        }
+        return value;
     }
 
     /** One JSON line per event on stdout, readable for docker logs and later for Orenta. */

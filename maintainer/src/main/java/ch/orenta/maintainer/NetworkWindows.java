@@ -77,11 +77,13 @@ final class NetworkWindows {
 
     /**
      * Runs {@code work} under the lock across processes and threads. Read, change and write of windows.json all
-     * happen inside, so two maintainers of the pair never overwrite each other's change.
+     * happen inside, so two maintainers of the pair never overwrite each other's change. The Docker calls (inspect,
+     * connect, disconnect) run under the lock too, so that a window and the network state change together; a slow
+     * Docker call therefore holds up the other maintainer's change for as long as it lasts.
      */
     private <T> T locked(Locked<T> work) throws IOException {
         Files.createDirectories(file.getParent());
-        Path lockFile = file.resolveSibling(LOCK_FILE).toAbsolutePath();
+        Path lockFile = file.resolveSibling(LOCK_FILE).toAbsolutePath().normalize();
         synchronized (MONITORS.computeIfAbsent(lockFile, k -> new Object())) {
             try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                  FileLock ignored = channel.lock()) {

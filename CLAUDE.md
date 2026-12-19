@@ -1,7 +1,7 @@
 # CLAUDE.md – orenta-skeleton
 
 Wahrheit ist das Dokument «Orenta: Zielarchitektur» (https://claude.ai/artifact/SABVTmnkuH19WAo2VxPr9J),
-v. a. Regeln R1–R59, Entscheide E1–E62, «Einrichten und Start», Umsetzungsplan.
+v. a. Regeln R1–R68, Entscheide E1–E74, Korrekturen, «Einrichten und Start», Umsetzungsplan.
 
 ## Regeln für die Arbeit hier
 
@@ -15,3 +15,13 @@ v. a. Regeln R1–R59, Entscheide E1–E62, «Einrichten und Start», Umsetzungs
 - Signiert wird nur vom Eigentümer mit `ssh-keygen -Y sign` vom Stick (E22, R42), Pakete eines Fachmoduls auch mit einem Fachschlüssel in dessen Geltungsbereich, über den Signierdienst auf dem Desktop (E57, E58); nie in CI.
 - Images: Native Image statisch mit musl, `FROM scratch`, cosign keyless im Bau-Workflow (R13, E30).
 - docker und ssh auf Mac und Flatcar macht der Betreiber, nicht Claude (E26).
+
+## Vor jeder Frage an den Eigentümer
+
+1. Die fünf Fragen (R46) für das, was ansteht, selbst beantworten: was, mit wem zugleich, wo, wann, wodurch bzw. womit.
+2. Jede Antwort an der Quelle belegen, nicht aus dem Gedächtnis oder einer lokalen Kopie: Konfiguration und Labels
+   der Container (`stack_file`), `containers`, `maintainer_status`, `maintainer_journal`, GitHub (frisch geholt),
+   das Buch im Wortlaut.
+3. Fragen nur, was danach offen bleibt. In der Frage nennen, was geprüft wurde und wo.
+4. Aufträge an Agenten enthalten die Regeln und Belege im Wortlaut, auf die sie sich stützen sollen (E73, R63).
+5. Abläufe stehen in den Repos (z. B. orenta-infra `docs/ausrollen.md`) und werden Schritt für Schritt abgehakt.

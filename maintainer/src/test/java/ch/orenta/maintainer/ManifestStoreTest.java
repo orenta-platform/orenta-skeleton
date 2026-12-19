@@ -25,13 +25,15 @@ class ManifestStoreTest {
     private Path config;
     private Path state;
     private ManifestStore store;
+    private SshSignatureVerifier verifier;
 
     @BeforeEach
     void setUp() throws Exception {
         TrustedKey key = TrustedKey.parse("test_main", new String(fixture("main.pub")));
         config = Files.createDirectories(dir.resolve("config"));
         state = dir.resolve("state");
-        store = new ManifestStore(new SshSignatureVerifier(TrustAnchors.of(List.of(key))),
+        verifier = new SshSignatureVerifier(TrustAnchors.of(List.of(key)));
+        store = new ManifestStore(verifier,
                 config.resolve("infra-manifest.json"), config.resolve("infra-manifest.json.sig"), state);
     }
 
@@ -100,6 +102,103 @@ class ManifestStoreTest {
         Files.writeString(state.resolve(ManifestStore.STATE_FILE), "{\"manifest\":\"AAAA\",\"signature\":\"x\"}");
         place("v1.json", "v1.json.sig");
         assertEquals(1, store.load().manifest().orElseThrow().version());
+    }
+
+    private Journal journal;
+
+    private ManifestStore journaled() {
+        journal = new Journal(dir.resolve("shared"), "a");
+        return new ManifestStore(verifier, config.resolve("infra-manifest.json"),
+                config.resolve("infra-manifest.json.sig"), state, journal);
+    }
+
+    private List<java.util.Map<String, Object>> lines() throws IOException {
+        Path f = dir.resolve("shared").resolve(Journal.FILE);
+        List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+        if (Files.exists(f)) {
+            for (String l : Files.readAllLines(f)) {
+                out.add(Json.parseObject(l));
+            }
+        }
+        return out;
+    }
+
+    private static String reason(java.util.Map<String, Object> line) {
+        return String.valueOf(((java.util.Map<?, ?>) line.get("detail")).get("reason"));
+    }
+
+    @Test
+    void journalsAcceptanceWithVersionsHashAndKey() throws Exception {
+        ManifestStore s = journaled();
+        place("v1.json", "v1.json.sig");
+        ManifestStore.Result r = s.load();
+        place("v2.json", "v2.json.sig");
+        ManifestStore.Result r2 = s.load();
+        List<java.util.Map<String, Object>> lines = lines();
+        assertEquals(2, lines.size());
+        java.util.Map<String, Object> second = lines.get(1);
+        assertEquals("manifest accepted", second.get("what"));
+        assertEquals("manifest", second.get("tool"));
+        assertEquals("manifest 2", second.get("cause"));
+        java.util.Map<?, ?> d = (java.util.Map<?, ?>) second.get("detail");
+        assertEquals(1L, d.get("old_version"));
+        assertEquals(2L, d.get("new_version"));
+        assertEquals(r2.signer(), d.get("key"));
+        assertEquals(sha256(fixture("v2.json")), d.get("sha256"));
+        assertEquals(r.signer(), r2.signer());
+    }
+
+    @Test
+    void journalsRejectionWithReasonOnceNotEveryRound() throws Exception {
+        ManifestStore s = journaled();
+        place("v2.json", "v2.json.sig");
+        s.load();
+        place("v1.json", "v1.json.sig");
+        for (int i = 0; i < 5; i++) {
+            s.load();
+        }
+        List<java.util.Map<String, Object>> lines = lines();
+        assertEquals(2, lines.size(), "accepted once, rejected once, five rounds");
+        assertEquals("manifest rejected", lines.get(1).get("what"));
+        assertTrue(reason(lines.get(1)).contains("older version"), reason(lines.get(1)));
+        place("v1.json", "v2.json.sig");
+        s.load();
+        List<java.util.Map<String, Object>> after = lines();
+        assertEquals(3, after.size());
+        assertEquals("manifest rejected", after.get(2).get("what"));
+        assertTrue(reason(after.get(2)).length() > 0, "invalid signature has a reason");
+        assertEquals("manifest 2", after.get(2).get("cause"), "the manifest in force stays the cause");
+    }
+
+    @Test
+    void journalsSameVersionWithOtherContentAsRejected() throws Exception {
+        ManifestStore s = journaled();
+        place("v1.json", "v1.json.sig");
+        s.load();
+        place("v1-other.json", "v1-other.json.sig");
+        s.load();
+        s.load();
+        List<java.util.Map<String, Object>> lines = lines();
+        assertEquals(2, lines.size());
+        assertTrue(reason(lines.get(1)).contains("same version 1 with other content"), reason(lines.get(1)));
+    }
+
+    @Test
+    void unchangedWritesOneLineAfterTheStartNotOnePerRound() throws Exception {
+        place("v1.json", "v1.json.sig");
+        journaled().load();
+        assertEquals(1, lines().size());
+        ManifestStore restarted = journaled();
+        for (int i = 0; i < 10; i++) {
+            restarted.load();
+        }
+        List<java.util.Map<String, Object>> lines = lines();
+        assertEquals(2, lines.size(), "one line for the first round after the restart");
+        assertEquals("manifest unchanged", lines.get(1).get("what"));
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
     }
 
     @Test

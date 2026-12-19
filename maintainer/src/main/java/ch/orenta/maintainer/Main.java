@@ -37,6 +37,9 @@ import java.util.Map;
  */
 public final class Main {
 
+    /** Version of the tool as it appears in the answers of a certificate (R70, wodurch); keep in step with pom.xml. */
+    static final String VERSION = "0.1.0-SNAPSHOT";
+
     private Main() {
     }
 
@@ -51,16 +54,16 @@ public final class Main {
         }
         log("start", Map.of("trusted", anchors.keys().stream().map(Object::toString).toList()));
 
+        String id = env("ORENTA_MAINT_ID", "a");
+        Path shared = Path.of(env("ORENTA_MAINT_SHARED", "/var/lib/orenta-maint-shared"));
+        Journal journal = new Journal(shared, id);
         ManifestStore store = new ManifestStore(new SshSignatureVerifier(anchors),
                 Path.of(env("ORENTA_MAINT_MANIFEST", "/etc/orenta-maint/infra-manifest.json")),
                 Path.of(env("ORENTA_MAINT_MANIFEST_SIG", "/etc/orenta-maint/infra-manifest.json.sig")),
-                Path.of(env("ORENTA_MAINT_STATE", "/var/lib/orenta-maint")));
+                Path.of(env("ORENTA_MAINT_STATE", "/var/lib/orenta-maint")), journal);
         DockerClient docker = new DockerClient(Path.of(env("ORENTA_MAINT_DOCKER", "/var/run/docker.sock")));
         Observer observer = new Observer(docker);
-        String id = env("ORENTA_MAINT_ID", "a");
-        Path shared = Path.of(env("ORENTA_MAINT_SHARED", "/var/lib/orenta-maint-shared"));
         Leader leader = new Leader(shared, id);
-        Journal journal = new Journal(shared, id);
         Adopter adopter = new Adopter(docker, shared,
                 Path.of(env("ORENTA_MAINT_SECRETS", "/opt/projects/secrets/orenta/shared")), journal);
         Manager manager = new Manager(docker, journal, Manager.Patience.DEFAULT, Thread::sleep);
@@ -163,6 +166,18 @@ public final class Main {
                         log("certificate", c);
                     }
                     maintenance.put("certificate", c);
+                } else if (leads && manifest.maintenance().certificate() == null) {
+                    CertificateKeeper.Outcome gone = keeper.withdraw(manifest, result.signer());
+                    if ("not in frame".equals(gone.state())) {
+                        Map<String, Object> c = new LinkedHashMap<>();
+                        c.put("state", gone.state());
+                        c.put("not_after", gone.notAfter());
+                        if (gone.problem() != null) {
+                            c.put("problem", gone.problem());
+                            problems++;
+                        }
+                        maintenance.put("certificate", c);
+                    }
                 }
                 maintenance.put("windows", windows.open().stream().map(NetworkWindows.Window::toMap).toList());
                 Map<String, Object> fields = new LinkedHashMap<>();

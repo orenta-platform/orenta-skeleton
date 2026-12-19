@@ -44,9 +44,14 @@ record Manifest(long version, String issued, Set<String> allowedImages, List<Tar
      * The certificate of the maintenance port: the maintainer creates its own key and gets the certificate over
      * ACME (HTTP-01) while Traefik is healthy, through a route that exists only during issuance (E71).
      */
-    record Certificate(String name, String acmeDirectory, int renewDays, String routeArea, int challengePort,
+    record Certificate(String name, String acmeDirectory, int renewDays, int minValidDays, String routeArea, int challengePort,
                        String httpEntryPoint, String httpsEntryPoint, String traefikTarget, String contact) {
     }
+
+    /** Schema default of {@code maintenance.certificate.renew_days}. */
+    static final int DEFAULT_RENEW_DAYS = 30;
+    /** Schema default of {@code maintenance.certificate.min_valid_days} (R70: the "when" comes from the frame). */
+    static final int DEFAULT_MIN_VALID_DAYS = 7;
 
     static final Set<String> PURPOSES = Set.of("certificate", "port");
     /** File names the maintainer writes for itself; the manifest may not use them, and reconcile leaves them alone. */
@@ -182,7 +187,8 @@ record Manifest(long version, String issued, Set<String> allowedImages, List<Tar
         if (m.get("certificate") instanceof Map<?, ?> c) {
             String name = str(c, "name");
             String directory = str(c, "acme_directory");
-            long renew = c.get("renew_days") instanceof Long l ? l : 30;
+            long renew = c.get("renew_days") instanceof Long l ? l : DEFAULT_RENEW_DAYS;
+            long minValid = c.get("min_valid_days") instanceof Long l ? l : DEFAULT_MIN_VALID_DAYS;
             String area = str(c, "route_area");
             long port = c.get("challenge_port") instanceof Long l ? l : 8402;
             String http = c.get("http_entry_point") == null ? "web" : str(c, "http_entry_point");
@@ -197,6 +203,12 @@ record Manifest(long version, String issued, Set<String> allowedImages, List<Tar
             }
             if (renew < 1 || renew > 60) {
                 throw new IllegalArgumentException("maintenance.certificate: renew_days must be 1 to 60");
+            }
+            if (c.containsKey("min_valid_days") && !(c.get("min_valid_days") instanceof Long)) {
+                throw new IllegalArgumentException("maintenance.certificate: min_valid_days must be a whole number");
+            }
+            if (minValid < 1 || minValid > 60) {
+                throw new IllegalArgumentException("maintenance.certificate: min_valid_days must be 1 to 60");
             }
             if (area == null || !AREA.matcher(area).matches()) {
                 throw new IllegalArgumentException("maintenance.certificate: no valid route_area");
@@ -216,7 +228,7 @@ record Manifest(long version, String issued, Set<String> allowedImages, List<Tar
             if (windows.stream().noneMatch(w -> w.purpose().equals("certificate"))) {
                 throw new IllegalArgumentException("maintenance.certificate needs a network with purpose 'certificate'");
             }
-            certificate = new Certificate(name, directory, (int) renew, area, (int) port, http, https, traefik, contact);
+            certificate = new Certificate(name, directory, (int) renew, (int) minValid, area, (int) port, http, https, traefik, contact);
         } else if (m.containsKey("certificate")) {
             throw new IllegalArgumentException("field 'maintenance.certificate' must be an object");
         }

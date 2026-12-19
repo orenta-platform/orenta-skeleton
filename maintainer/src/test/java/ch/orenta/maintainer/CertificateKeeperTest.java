@@ -4,9 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.KeyPair;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -98,24 +100,79 @@ class CertificateKeeperTest {
         assertTrue(windows.attached("infra-maintainer-a").isEmpty());
     }
 
-    @Test
-    void aCrashBetweenTheTwoRenamesIsCompletedAtTheNextStart() throws Exception {
-        CertificateKeeper keeper = keeper((method, url, body) -> {
+    private static final byte[] OID_CN = {0x06, 0x03, 0x55, 0x04, 0x03};
+    private static final byte[] ALGORITHM = Csr.seq(
+            new byte[] {0x06, 0x08, 0x2a, (byte) 0x86, 0x48, (byte) 0xce, 0x3d, 0x04, 0x03, 0x02});
+
+    /** A self-signed certificate for the key, built by hand at run time; no key is kept anywhere. */
+    static String selfSigned(KeyPair key) throws Exception {
+        byte[] name = Csr.seq(Csr.set(Csr.seq(OID_CN, Csr.tlv(0x0c, "wartung.example.ch".getBytes(StandardCharsets.UTF_8)))));
+        byte[] validity = Csr.seq(Csr.tlv(0x17, "261219120000Z".getBytes(StandardCharsets.US_ASCII)),
+                Csr.tlv(0x17, "361216120000Z".getBytes(StandardCharsets.US_ASCII)));
+        byte[] tbs = Csr.seq(Csr.tlv(0xa0, new byte[] {0x02, 0x01, 0x02}), new byte[] {0x02, 0x01, 0x01}, ALGORITHM, name,
+                validity, name, key.getPublic().getEncoded());
+        byte[] sig = Jws.es256Der(key.getPrivate(), tbs);
+        byte[] bits = new byte[sig.length + 1];
+        System.arraycopy(sig, 0, bits, 1, sig.length);
+        return CertificateKeeper.pem("CERTIFICATE", Csr.seq(tbs, ALGORITHM, Csr.tlv(0x03, bits)));
+    }
+
+    private static String keyPem(KeyPair k) {
+        return CertificateKeeper.pem("PRIVATE KEY", k.getPrivate().getEncoded());
+    }
+
+    private CertificateKeeper failing() throws Exception {
+        return keeper((method, url, body) -> {
             throw new java.io.IOException("acme down");
         });
-        // the new crt is in place, the new key still waits as .key.new
-        Files.writeString(certs.resolve("wartung.example.ch.crt"), CERT);
+    }
+
+    @Test
+    void aLoneNewKeyThatFitsTheCurrentCertificateIsPromoted() throws Exception {
+        CertificateKeeper keeper = failing();
+        KeyPair fresh = Jws.newKey();
+        Files.writeString(certs.resolve("wartung.example.ch.crt"), selfSigned(fresh));
         Files.writeString(certs.resolve("wartung.example.ch.key"), "old");
-        Files.writeString(certs.resolve("wartung.example.ch.key.new"), "new");
+        Files.writeString(certs.resolve("wartung.example.ch.key.new"), keyPem(fresh));
         keeper.maybeRenew(MaintenanceTest.good(), "x");
-        assertEquals("new", Files.readString(certs.resolve("wartung.example.ch.key")));
+        assertEquals(keyPem(fresh), Files.readString(certs.resolve("wartung.example.ch.key")));
         assertFalse(Files.exists(certs.resolve("wartung.example.ch.key.new")));
-        // a crash before the first rename: both .new files go, the old pair stays
-        Files.writeString(certs.resolve("wartung.example.ch.key.new"), "x");
+    }
+
+    @Test
+    void aLoneNewKeyThatDoesNotFitTheCurrentCertificateIsDropped() throws Exception {
+        CertificateKeeper keeper = failing();
+        KeyPair old = Jws.newKey();
+        Files.writeString(certs.resolve("wartung.example.ch.crt"), selfSigned(old));
+        Files.writeString(certs.resolve("wartung.example.ch.key"), keyPem(old));
+        Files.writeString(certs.resolve("wartung.example.ch.key.new"), keyPem(Jws.newKey()));
+        keeper.maybeRenew(MaintenanceTest.good(), "x");
+        assertEquals(keyPem(old), Files.readString(certs.resolve("wartung.example.ch.key")));
+        assertFalse(Files.exists(certs.resolve("wartung.example.ch.key.new")));
+        Files.writeString(certs.resolve("wartung.example.ch.key.new"), "not a key");
         Files.writeString(certs.resolve("wartung.example.ch.crt.new"), "y");
         keeper.maybeRenew(MaintenanceTest.good(), "x");
-        assertEquals("new", Files.readString(certs.resolve("wartung.example.ch.key")));
-        assertFalse(Files.exists(certs.resolve("wartung.example.ch.key.new")));
+        assertFalse(Files.exists(certs.resolve("wartung.example.ch.key.new")), "both .new files go");
         assertFalse(Files.exists(certs.resolve("wartung.example.ch.crt.new")));
+        assertEquals(keyPem(old), Files.readString(certs.resolve("wartung.example.ch.key")));
+    }
+
+    @Test
+    void aFailureWhileStagingLeavesNoNewFilesAndTheOldPair() throws Exception {
+        AcmeClientTest.FakeAcme acme = new AcmeClientTest.FakeAcme();
+        CertificateKeeper keeper = keeper((method, url, body) -> {
+            AcmeClient.Response r = acme.send(method, url, body);
+            // not ASCII: writing the staged crt fails after the file was created
+            return url.endsWith("cert/1") ? new AcmeClient.Response(r.status(), r.headers(), "\u00e4") : r;
+        });
+        Files.writeString(certs.resolve("wartung.example.ch.key"), "old key");
+        Files.writeString(certs.resolve("wartung.example.ch.crt"), "old crt");
+        CertificateKeeper.Outcome o = keeper.maybeRenew(MaintenanceTest.good(), "x");
+        assertEquals("failed", o.state());
+        try (var files = Files.list(certs)) {
+            assertTrue(files.noneMatch(p -> p.getFileName().toString().endsWith(".new")));
+        }
+        assertEquals("old key", Files.readString(certs.resolve("wartung.example.ch.key")));
+        assertEquals("old crt", Files.readString(certs.resolve("wartung.example.ch.crt")));
     }
 }

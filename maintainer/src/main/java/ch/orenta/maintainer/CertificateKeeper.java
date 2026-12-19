@@ -11,6 +11,8 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
+import java.security.PrivateKey;
+import java.security.Signature;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.security.spec.PKCS8EncodedKeySpec;
@@ -152,13 +154,32 @@ final class CertificateKeeper {
             // Key and certificate must never fall apart as a pair. Both are written first as <name>.key.new and
             // <name>.crt.new (0600); only when both are complete are they renamed, atomically: the crt first, then
             // the key. A crash in between leaves the new crt and the key as .key.new; completePending() finishes
-            // that rename at the next start, and drops both .new files if the crash came before the first rename.
+            // that rename at the next start, but only if the key fits the current crt. A failure while staging
+            // or promoting removes the .new files that are left, unless the crt is already replaced: then the
+            // .key.new stays, because it is the key that fits.
             Path key = dir.resolve(c.name() + ".key");
             Path crt = dir.resolve(c.name() + ".crt");
-            Path keyNew = stage(key, pem("PRIVATE KEY", certKey.getPrivate().getEncoded()));
-            Path crtNew = stage(crt, chain);
-            promote(crtNew, crt);
-            promote(keyNew, key);
+            Path keyNew = key.resolveSibling(key.getFileName() + ".new");
+            Path crtNew = crt.resolveSibling(crt.getFileName() + ".new");
+            boolean crtReplaced = false;
+            try {
+                stage(key, pem("PRIVATE KEY", certKey.getPrivate().getEncoded()));
+                stage(crt, chain);
+                promote(crtNew, crt);
+                crtReplaced = true;
+                promote(keyNew, key);
+            } catch (IOException | RuntimeException e) {
+                if (!crtReplaced) {
+                    for (Path p : List.of(keyNew, crtNew)) {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (IOException again) {
+                            e.addSuppressed(again);
+                        }
+                    }
+                }
+                throw e;
+            }
             return chain;
         } finally {
             try {
@@ -238,7 +259,10 @@ final class CertificateKeeper {
         }
     }
 
-    /** Finishes or drops what a crash left between the two renames of a renewal (see renew). */
+    /**
+     * Finishes or drops what a crash or failure left between the two renames of a renewal (see renew). A lone
+     * {@code .key.new} is promoted only if it fits the public key of the current crt; otherwise it is dropped.
+     */
     private void completePending(String name) {
         Path keyNew = dir.resolve(name + ".key.new");
         Path crtNew = dir.resolve(name + ".crt.new");
@@ -247,12 +271,40 @@ final class CertificateKeeper {
                 Files.delete(keyNew);
                 Files.delete(crtNew);
             } else if (Files.exists(keyNew)) {
-                promote(keyNew, dir.resolve(name + ".key"));
+                if (fits(keyNew, name)) {
+                    promote(keyNew, dir.resolve(name + ".key"));
+                } else {
+                    Files.delete(keyNew);
+                    Main.log("certificate", Map.of("problem", name + ".key.new does not fit the current certificate; dropped"));
+                }
             } else {
                 Files.deleteIfExists(crtNew);
             }
         } catch (IOException e) {
             Main.log("certificate", Map.of("problem", "pending files: " + e.getMessage()));
+        }
+    }
+
+    /** Whether the private key in the file signs something the public key of the current crt verifies. */
+    private boolean fits(Path keyFile, String name) {
+        try {
+            Optional<X509Certificate> cert = current(name);
+            if (cert.isEmpty()) {
+                return false;
+            }
+            PrivateKey key = KeyFactory.getInstance("EC")
+                    .generatePrivate(new PKCS8EncodedKeySpec(unpem(Files.readString(keyFile))));
+            byte[] probe = "orenta key fit".getBytes(StandardCharsets.US_ASCII);
+            Signature signer = Signature.getInstance("SHA256withECDSA");
+            signer.initSign(key);
+            signer.update(probe);
+            byte[] sig = signer.sign();
+            Signature verifier = Signature.getInstance("SHA256withECDSA");
+            verifier.initVerify(cert.get().getPublicKey());
+            verifier.update(probe);
+            return verifier.verify(sig);
+        } catch (IOException | GeneralSecurityException | RuntimeException e) {
+            return false;
         }
     }
 

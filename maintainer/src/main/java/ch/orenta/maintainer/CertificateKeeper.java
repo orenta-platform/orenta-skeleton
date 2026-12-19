@@ -37,6 +37,9 @@ final class CertificateKeeper {
     static final Duration BACKOFF = Duration.ofHours(6);
     static final Duration MIN_LEFT = Duration.ofDays(7);
 
+    /** Time Traefik needs to pick up the route file through its file provider before the CA is told to validate. */
+    static final long ROUTE_SETTLE_MILLIS = 10_000;
+
     record Outcome(String state, String notAfter, String problem) {
     }
 
@@ -98,6 +101,7 @@ final class CertificateKeeper {
         if (c == null) {
             return new Outcome("none", null, null);
         }
+        completePending(c.name());
         Optional<X509Certificate> cert = current(c.name());
         String notAfter = cert.map(x -> x.getNotAfter().toInstant().toString()).orElse(null);
         if (!due(c, cert)) {
@@ -143,10 +147,18 @@ final class CertificateKeeper {
         try (ChallengeServer server = servers.open(c.challengePort())) {
             ConfigWriter.write(route, route(c));
             journal(manifest, actor, "route on time written", c.routeArea() + "/" + ROUTE_FILE, Map.of("name", c.name()));
-            sleeper.sleep(10_000);
+            sleeper.sleep(ROUTE_SETTLE_MILLIS);
             String chain = new AcmeClient(http, c.acmeDirectory(), sleeper).issue(account, certKey, c.name(), c.contact(), server);
-            writeSecret(dir.resolve(c.name() + ".key"), pem("PRIVATE KEY", certKey.getPrivate().getEncoded()));
-            writeSecret(dir.resolve(c.name() + ".crt"), chain);
+            // Key and certificate must never fall apart as a pair. Both are written first as <name>.key.new and
+            // <name>.crt.new (0600); only when both are complete are they renamed, atomically: the crt first, then
+            // the key. A crash in between leaves the new crt and the key as .key.new; completePending() finishes
+            // that rename at the next start, and drops both .new files if the crash came before the first rename.
+            Path key = dir.resolve(c.name() + ".key");
+            Path crt = dir.resolve(c.name() + ".crt");
+            Path keyNew = stage(key, pem("PRIVATE KEY", certKey.getPrivate().getEncoded()));
+            Path crtNew = stage(crt, chain);
+            promote(crtNew, crt);
+            promote(keyNew, key);
             return chain;
         } finally {
             try {
@@ -226,10 +238,30 @@ final class CertificateKeeper {
         }
     }
 
+    /** Finishes or drops what a crash left between the two renames of a renewal (see renew). */
+    private void completePending(String name) {
+        Path keyNew = dir.resolve(name + ".key.new");
+        Path crtNew = dir.resolve(name + ".crt.new");
+        try {
+            if (Files.exists(keyNew) && Files.exists(crtNew)) {
+                Files.delete(keyNew);
+                Files.delete(crtNew);
+            } else if (Files.exists(keyNew)) {
+                promote(keyNew, dir.resolve(name + ".key"));
+            } else {
+                Files.deleteIfExists(crtNew);
+            }
+        } catch (IOException e) {
+            Main.log("certificate", Map.of("problem", "pending files: " + e.getMessage()));
+        }
+    }
+
     private void recordFailure() {
         try {
             Files.createDirectories(dir);
-            Files.writeString(dir.resolve("last-failure"), clock.instant().toString());
+            Path tmp = dir.resolve(".last-failure.tmp");
+            Files.writeString(tmp, clock.instant().toString());
+            move(tmp, dir.resolve("last-failure"));
         } catch (IOException ignored) {
             // the journal has the failure anyway
         }
@@ -252,14 +284,27 @@ final class CertificateKeeper {
 
     /** Writes a file only the maintainer may read (0600), replacing it in one step. */
     static void writeSecret(Path file, String content) throws IOException {
-        Path tmp = file.resolveSibling("." + file.getFileName() + ".tmp");
+        promote(stage(file, content), file);
+    }
+
+    /** Writes the content to {@code <file>.new} with mode 0600 and returns that path. */
+    static Path stage(Path file, String content) throws IOException {
+        Path tmp = file.resolveSibling(file.getFileName() + ".new");
         Files.deleteIfExists(tmp);
         Files.createFile(tmp, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         Files.writeString(tmp, content, StandardCharsets.US_ASCII);
+        return tmp;
+    }
+
+    static void promote(Path staged, Path file) throws IOException {
+        move(staged, file);
+    }
+
+    private static void move(Path from, Path to) throws IOException {
         try {
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            Files.move(from, to, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException e) {
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 

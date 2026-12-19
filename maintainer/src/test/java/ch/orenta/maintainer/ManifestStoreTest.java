@@ -197,6 +197,19 @@ class ManifestStoreTest {
         assertEquals("manifest unchanged", lines.get(1).get("what"));
     }
 
+    @Test
+    void aFailedJournalWriteIsTriedAgainAtTheNextRound() throws Exception {
+        ManifestStore s = journaled();
+        Path file = dir.resolve("shared").resolve(Journal.FILE);
+        Files.createDirectories(file); // appending to a directory fails
+        place("v1.json", "v1.json.sig");
+        assertEquals(1L, s.load().manifest().orElseThrow().version(), "the manifest is taken although the journal fails");
+        Files.delete(file);
+        s.load();
+        List<java.util.Map<String, Object>> lines = lines();
+        assertEquals(1, lines.size(), "the line that failed is written when the journal works again");
+    }
+
     private static String sha256(byte[] bytes) throws Exception {
         return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
     }

@@ -107,6 +107,9 @@ final class CertificateKeeper {
         if (answers.isEmpty()) {
             return Optional.of("answers file " + c.name() + ANSWERS_SUFFIX + " is missing or unreadable");
         }
+        if (!sha256(dir.resolve(c.name() + ".crt")).equals(answers.get().get("crt_sha256"))) {
+            return Optional.of("answers file " + c.name() + ANSWERS_SUFFIX + " does not belong to the current certificate");
+        }
         if (!c.name().equals(answers.get().get("was"))) {
             return Optional.of("name changed: certificate was made for " + answers.get().get("was") + ", frame says " + c.name());
         }
@@ -136,7 +139,25 @@ final class CertificateKeeper {
         }
     }
 
-    private String answersJson(Manifest manifest, Manifest.Certificate c, X509Certificate fresh) {
+    private static byte[] sha256Bytes(byte[] bytes) {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** SHA-256 of a file in hex, or an empty string if it cannot be read. */
+    static String sha256(Path file) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(Files.readAllBytes(file)));
+        } catch (IOException | GeneralSecurityException e) {
+            return "";
+        }
+    }
+
+    private String answersJson(Manifest manifest, Manifest.Certificate c, X509Certificate fresh, String chain) {
         Map<String, Object> where = new LinkedHashMap<>();
         where.put("ablage", dir.toString());
         where.put("route_area", c.routeArea());
@@ -153,6 +174,8 @@ final class CertificateKeeper {
         a.put("wo", where);
         a.put("wann", when);
         a.put("wodurch", by);
+        // ties the answers to the certificate they were made for, so that a crash cannot leave them next to another one
+        a.put("crt_sha256", java.util.HexFormat.of().formatHex(sha256Bytes(chain.getBytes(StandardCharsets.US_ASCII))));
         return Json.writePretty(a);
     }
 
@@ -161,6 +184,7 @@ final class CertificateKeeper {
         if (c == null) {
             return new Outcome("none", null, null);
         }
+        notInFrameJournaled = false;
         completePending(c.name());
         Optional<X509Certificate> cert = current(c.name());
         String notAfter = cert.map(x -> x.getNotAfter().toInstant().toString()).orElse(null);
@@ -237,7 +261,7 @@ final class CertificateKeeper {
             try {
                 stage(key, pem("PRIVATE KEY", certKey.getPrivate().getEncoded()));
                 stage(crt, chain);
-                stage(answers, answersJson(manifest, c, fresh));
+                stage(answers, answersJson(manifest, c, fresh, chain));
                 promote(crtNew, crt);
                 crtReplaced = true;
                 promote(answersNew, answers);
@@ -340,7 +364,7 @@ final class CertificateKeeper {
         Path keyNew = dir.resolve(name + ".key.new");
         Path crtNew = dir.resolve(name + ".crt.new");
         try {
-            Files.deleteIfExists(dir.resolve(name + ANSWERS_SUFFIX + ".new"));
+            completeAnswers(name);
             if (Files.exists(keyNew) && Files.exists(crtNew)) {
                 Files.delete(keyNew);
                 Files.delete(crtNew);
@@ -356,6 +380,28 @@ final class CertificateKeeper {
             }
         } catch (IOException e) {
             Main.log("certificate", Map.of("problem", "pending files: " + e.getMessage()));
+        }
+    }
+
+    /**
+     * Staged answers are taken over only if they belong to the current crt (crash between the renames of a renewal);
+     * otherwise they are dropped. Answers that do not fit the crt anyway make the certificate due (see dueReason).
+     */
+    private void completeAnswers(String name) throws IOException {
+        Path staged = dir.resolve(name + ANSWERS_SUFFIX + ".new");
+        if (!Files.exists(staged)) {
+            return;
+        }
+        boolean fits;
+        try {
+            fits = sha256(dir.resolve(name + ".crt")).equals(Json.parseObject(Files.readString(staged)).get("crt_sha256"));
+        } catch (RuntimeException e) {
+            fits = false;
+        }
+        if (fits) {
+            promote(staged, dir.resolve(name + ANSWERS_SUFFIX));
+        } else {
+            Files.delete(staged);
         }
     }
 

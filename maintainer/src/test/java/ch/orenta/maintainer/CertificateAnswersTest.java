@@ -114,6 +114,7 @@ class CertificateAnswersTest {
         assertEquals(10L, by.get("manifest_version"));
         assertEquals("infra-maintainer", by.get("werkzeug"));
         assertEquals(Main.VERSION, by.get("werkzeug_version"));
+        assertEquals(CertificateKeeper.sha256(certs.resolve(NAME + ".crt")), a.get("crt_sha256"));
         try (var files = Files.list(certs)) {
             assertTrue(files.noneMatch(p -> p.getFileName().toString().endsWith(".new")));
         }
@@ -185,7 +186,8 @@ class CertificateAnswersTest {
         String cert = CertificateKeeperTest.selfSigned(Jws.newKey(), "261219120000Z", "270118120000Z");
         Files.writeString(certs.resolve(NAME + ".crt"), cert);
         Files.writeString(certs.resolve(NAME + CertificateKeeper.ANSWERS_SUFFIX), Json.write(Map.of(
-                "was", NAME, "mit_wem", "https://acme.example/dir")));
+                "was", NAME, "mit_wem", "https://acme.example/dir",
+                "crt_sha256", CertificateKeeper.sha256(certs.resolve(NAME + ".crt")))));
         clock.now = Instant.parse("2027-01-08T12:00:00Z");
         Manifest.Certificate seven = with("\"renew_days\":60,").maintenance().certificate();
         Manifest.Certificate fourteen = with("\"renew_days\":60,\"min_valid_days\":14,").maintenance().certificate();
@@ -236,5 +238,121 @@ class CertificateAnswersTest {
         Manifest without = MaintenanceTest.manifest("{\"networks\":" + MaintenanceTest.NETWORKS + "}");
         assertEquals("none", keeper.withdraw(without, "SHA256:x").state());
         assertTrue(journalLines().isEmpty());
+    }
+
+    @Test
+    void answersOfAnotherCertificateCountAsMissing() throws Exception {
+        CertificateKeeper keeper = issued();
+        Manifest.Certificate c = MaintenanceTest.good().maintenance().certificate();
+        assertFalse(keeper.due(c, keeper.current(NAME)));
+        Files.writeString(certs.resolve(NAME + ".crt"), CertificateKeeperTest.selfSigned(Jws.newKey()));
+        Optional<String> reason = keeper.dueReason(c, keeper.current(NAME));
+        assertTrue(reason.orElseThrow().contains("does not belong"), reason.toString());
+    }
+
+    /** What a renewal has staged: new key, new crt, answers made for that crt. */
+    private record Renewal(String key, String crt, String answers) {
+    }
+
+    private Renewal newRenewal() throws Exception {
+        var pair = Jws.newKey();
+        String crt = CertificateKeeperTest.selfSigned(pair, "261219120100Z", "361216120000Z");
+        String answers = Json.write(Map.of("was", NAME, "mit_wem", "https://acme.example/dir",
+                "crt_sha256", java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(crt.getBytes(java.nio.charset.StandardCharsets.US_ASCII)))));
+        return new Renewal(CertificateKeeper.pem("PRIVATE KEY", pair.getPrivate().getEncoded()), crt, answers);
+    }
+
+    /** The folder as it is after the old renewal; returns the old files' state. */
+    private CertificateKeeper withOldSet() throws Exception {
+        CertificateKeeper keeper = issued();
+        return keeper;
+    }
+
+    private void assertConsistentOrDue(CertificateKeeper keeper, Renewal r, boolean expectNew) throws Exception {
+        Manifest m = MaintenanceTest.good();
+        CertificateKeeper.Outcome o = keeper.maybeRenew(m, "SHA256:x");
+        try (var files = Files.list(certs)) {
+            assertTrue(files.noneMatch(p -> p.getFileName().toString().endsWith(".new")), "nothing stays staged");
+        }
+        if (expectNew) {
+            assertEquals("valid", o.state(), String.valueOf(o.problem()));
+            assertEquals(r.key(), Files.readString(certs.resolve(NAME + ".key")));
+            assertEquals(r.crt(), Files.readString(certs.resolve(NAME + ".crt")));
+            assertEquals(CertificateKeeper.sha256(certs.resolve(NAME + ".crt")), keeper.answers(NAME).orElseThrow().get("crt_sha256"));
+        } else {
+            assertEquals("failed", o.state(), "a mismatch is fetched again, with a reason");
+            assertTrue(journalLines("certificate due").stream().anyMatch(l ->
+                    String.valueOf(((Map<?, ?>) l.get("detail")).get("reason")).contains("does not belong")));
+        }
+    }
+
+    @Test
+    void crashAfterPromotingTheCrtLeavesKeyCrtAndAnswersTogether() throws Exception {
+        CertificateKeeper keeper = withOldSet();
+        Renewal r = newRenewal();
+        Files.writeString(certs.resolve(NAME + ".crt"), r.crt());
+        Files.writeString(certs.resolve(NAME + ".key.new"), r.key());
+        Files.writeString(certs.resolve(NAME + ".answers.json.new"), r.answers());
+        assertConsistentOrDue(newKeeper(DOWN), r, true);
+    }
+
+    @Test
+    void crashAfterPromotingTheAnswersLeavesKeyCrtAndAnswersTogether() throws Exception {
+        CertificateKeeper keeper = withOldSet();
+        Renewal r = newRenewal();
+        Files.writeString(certs.resolve(NAME + ".crt"), r.crt());
+        Files.writeString(certs.resolve(NAME + ".answers.json"), r.answers());
+        Files.writeString(certs.resolve(NAME + ".key.new"), r.key());
+        assertConsistentOrDue(newKeeper(DOWN), r, true);
+    }
+
+    @Test
+    void crashBeforePromotingTheKeyWithOldAnswersFetchesAgainWithAReason() throws Exception {
+        CertificateKeeper keeper = withOldSet();
+        Renewal r = newRenewal();
+        // the answers staged were lost or never matched: the crt is new, the answers are the old ones
+        Files.writeString(certs.resolve(NAME + ".crt"), r.crt());
+        Files.writeString(certs.resolve(NAME + ".key.new"), r.key());
+        Files.writeString(certs.resolve(NAME + ".answers.json.new"), "{\"crt_sha256\":\"other\"}");
+        assertConsistentOrDue(newKeeper(DOWN), r, false);
+        assertEquals(r.key(), Files.readString(certs.resolve(NAME + ".key")), "the key that fits the crt is promoted anyway");
+    }
+
+    @Test
+    void answersStagedForACrtThatWasNeverPromotedAreDropped() throws Exception {
+        CertificateKeeper keeper = withOldSet();
+        Renewal r = newRenewal();
+        String oldCrt = Files.readString(certs.resolve(NAME + ".crt"));
+        Files.writeString(certs.resolve(NAME + ".crt.new"), r.crt());
+        Files.writeString(certs.resolve(NAME + ".key.new"), r.key());
+        Files.writeString(certs.resolve(NAME + ".answers.json.new"), r.answers());
+        CertificateKeeper.Outcome o = newKeeper(DOWN).maybeRenew(MaintenanceTest.good(), "SHA256:x");
+        assertEquals("valid", o.state());
+        assertEquals(oldCrt, Files.readString(certs.resolve(NAME + ".crt")));
+        try (var files = Files.list(certs)) {
+            assertTrue(files.noneMatch(p -> p.getFileName().toString().endsWith(".new")));
+        }
+    }
+
+    @Test
+    void theVersionComesFromTheBuildResourceAndIsUnknownWithout() throws Exception {
+        assertEquals("1.2.3", Main.parseVersion(new java.io.ByteArrayInputStream("version=1.2.3\n".getBytes())));
+        assertEquals("unknown", Main.parseVersion(null));
+        assertEquals("unknown", Main.parseVersion(new java.io.ByteArrayInputStream("version=${project.version}".getBytes())));
+        assertEquals("unknown", Main.parseVersion(new java.io.ByteArrayInputStream("other=1".getBytes())));
+        assertFalse(Main.VERSION.isBlank());
+    }
+
+    @Test
+    void theNotInFrameLineIsWrittenAgainAfterTheCertificateWasBackInTheFrame() throws Exception {
+        CertificateKeeper keeper = issued();
+        Manifest without = MaintenanceTest.manifest("{\"networks\":" + MaintenanceTest.NETWORKS + "}");
+        keeper.withdraw(without, "SHA256:x");
+        keeper.withdraw(without, "SHA256:x");
+        assertEquals(1, journalLines("certificate not in frame").size());
+        assertEquals("valid", keeper.maybeRenew(MaintenanceTest.good(), "SHA256:x").state());
+        keeper.withdraw(without, "SHA256:x");
+        assertEquals(2, journalLines("certificate not in frame").size());
     }
 }

@@ -163,9 +163,9 @@ final class ManifestStore {
         if (key.equals(lastJournaled)) {
             return;
         }
-        lastJournaled = key;
         try {
             journal.append(new Journal.Entry(what, "manifest", inForce, actor, "manifest", detail));
+            lastJournaled = key;
         } catch (IOException e) {
             Main.log("journal", Map.of("problem", String.valueOf(e.getMessage())));
         }

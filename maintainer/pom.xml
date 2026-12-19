@@ -27,6 +27,16 @@
     </dependency>
   </dependencies>
 
+  <build>
+    <resources>
+      <!-- maintainer-version.properties carries ${project.version}; the native image includes it through resource-config.json -->
+      <resource>
+        <directory>src/main/resources</directory>
+        <filtering>true</filtering>
+      </resource>
+    </resources>
+  </build>
+
   <profiles>
     <!-- Native Image, static with musl, for an image FROM scratch (R13, E30); built in the workflow maintainer-image -->
     <profile>

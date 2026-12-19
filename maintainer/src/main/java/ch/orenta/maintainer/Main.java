@@ -37,8 +37,29 @@ import java.util.Map;
  */
 public final class Main {
 
-    /** Version of the tool as it appears in the answers of a certificate (R70, wodurch); keep in step with pom.xml. */
-    static final String VERSION = "0.1.0-SNAPSHOT";
+    /** Version of the tool as it appears in the answers of a certificate (R70, wodurch); from the build, else "unknown". */
+    static final String VERSION = readVersion();
+
+    static final String UNKNOWN = "unknown";
+
+    private static String readVersion() {
+        try (java.io.InputStream in = Main.class.getResourceAsStream("/maintainer-version.properties")) {
+            return parseVersion(in);
+        } catch (java.io.IOException | RuntimeException e) {
+            return UNKNOWN;
+        }
+    }
+
+    /** The version in the filtered properties; null stream, missing key or an unfiltered placeholder give "unknown". */
+    static String parseVersion(java.io.InputStream in) throws java.io.IOException {
+        if (in == null) {
+            return UNKNOWN;
+        }
+        java.util.Properties p = new java.util.Properties();
+        p.load(in);
+        String v = p.getProperty("version");
+        return v == null || v.isBlank() || v.contains("${") ? UNKNOWN : v.strip();
+    }
 
     private Main() {
     }

@@ -16,3 +16,4 @@ Nie:
 - auf main pushen, mergen, signieren, Manifeste verteilen, docker oder ssh auf Hosts bedienen,
 - Geheimnisse lesen oder ausgeben (.env, Schlüssel, Passwörter),
 - trust/ ändern, Fachlogik ins Skelett schreiben (E16, E20), Code aus der Datenbank laden lassen (E25).
+- Du änderst das Konzept «Orenta: Zielarchitektur» nie. Was du dort ändern würdest, lieferst du als Antrag; der Manager bespricht ihn mit dem Eigentümer (R69).

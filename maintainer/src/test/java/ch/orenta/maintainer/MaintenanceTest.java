@@ -67,7 +67,7 @@ class MaintenanceTest {
                 "{\"networks\":" + NETWORKS + ",\"certificate\":" + CERT.replace("https://acme", "http://acme") + "}",
                 "{\"networks\":" + NETWORKS + ",\"certificate\":" + CERT.replace("example-traefik-1", "other") + "}",
                 "{\"networks\":" + NETWORKS + ",\"certificate\":" + CERT.replace("maint.example.ch", "Bad_Name") + "}",
-                "{\"networks\":" + NETWORKS + ",\"certificate\":" + CERT.replace("maint.example.ch", "maint.example.ch") + "}")) {
+                "{\"networks\":" + NETWORKS + ",\"certificate\":" + CERT.replace("maint.example.ch", "Maint.example.ch") + "}")) {
             assertThrows(IllegalArgumentException.class, () -> manifest(bad), bad);
         }
         assertThrows(IllegalArgumentException.class, () -> Manifest.parse(

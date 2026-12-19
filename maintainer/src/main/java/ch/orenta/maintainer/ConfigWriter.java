@@ -19,7 +19,8 @@ import java.util.stream.Stream;
  * Writes the configuration files of the manifest (E50) into the folders mounted for their area, e.g.
  * the routes for api and /mcp into the folder of Traefik's file provider. Only files named
  * {@code orenta-*} are touched: a file is written when its content differs and removed when the
- * manifest no longer lists it. A folder is mounted, never a single file, and a file is replaced by
+ * manifest no longer lists it; files named {@code orenta-maint-*} are the maintainer's own (e.g. the route on
+ * time for the certificate of the maintenance port, E71) and are left alone here. A folder is mounted, never a single file, and a file is replaced by
  * writing a temporary file in the same folder and moving it over, so readers like Traefik always see a
  * whole file. Every write and removal goes into the journal.
  */
@@ -72,7 +73,8 @@ final class ConfigWriter {
                 try (Stream<Path> listing = Files.list(dir)) {
                     for (Path p : listing.sorted().toList()) {
                         String name = p.getFileName().toString();
-                        if (Files.isRegularFile(p) && Manifest.FILE_NAME.matcher(name).matches() && !files.containsKey(name)) {
+                        if (Files.isRegularFile(p) && Manifest.FILE_NAME.matcher(name).matches() && !files.containsKey(name)
+                                && !name.startsWith(Manifest.OWN_PREFIX)) {
                             Files.delete(p);
                             removed.add(area + "/" + name);
                             journal.append(new Journal.Entry("config removed", area + "/" + name, manifest.version(),

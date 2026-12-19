@@ -58,6 +58,8 @@
                 <buildArg>--libc=musl</buildArg>
                 <buildArg>--no-fallback</buildArg>
                 <buildArg>-march=compatibility</buildArg>
+                <!-- ACME over https to the directory in the manifest, challenge answer over http (E71) -->
+                <buildArg>--enable-url-protocols=http,https</buildArg>
               </buildArgs>
             </configuration>
           </plugin>

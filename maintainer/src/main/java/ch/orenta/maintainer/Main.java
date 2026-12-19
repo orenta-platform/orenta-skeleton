@@ -4,6 +4,7 @@ import ch.orenta.signature.SignatureException;
 import ch.orenta.signature.SshSignatureVerifier;
 import ch.orenta.signature.TrustAnchors;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -27,6 +28,9 @@ import java.util.Map;
  *   <li>{@code ORENTA_MAINT_ID}: a or b, the name of this maintainer in the pair</li>
  *   <li>{@code ORENTA_MAINT_SHARED}: folder shared by a and b: leader lock, drafts, journal</li>
  *   <li>{@code ORENTA_MAINT_SECRETS}: folder for the env files of adopted services</li>
+ *   <li>{@code ORENTA_MAINT_CONTAINER}: own container name, default {@code infra-maintainer-<id>}; used for
+ *       network windows and as target of the route on time (E71)</li>
+ *   <li>{@code ORENTA_MAINT_PAIR}: container names of the pair, default {@code infra-maintainer-a,infra-maintainer-b}</li>
  *   <li>{@code ORENTA_MAINT_CONFIG_<AREA>}: folder for the configuration files of an area of the manifest,
  *       e.g. {@code ORENTA_MAINT_CONFIG_TRAEFIK} for the dynamic configuration of Traefik (E50)</li>
  * </ul>
@@ -67,6 +71,11 @@ public final class Main {
             }
         });
         ConfigWriter configWriter = new ConfigWriter(configAreas, journal);
+        String self = env("ORENTA_MAINT_CONTAINER", "infra-maintainer-" + id);
+        List<String> pair = List.of(env("ORENTA_MAINT_PAIR", "infra-maintainer-a,infra-maintainer-b").split(","));
+        NetworkWindows windows = new NetworkWindows(docker, shared, self, pair, journal, Clock.systemUTC());
+        CertificateKeeper keeper = new CertificateKeeper(shared.resolve("acme"), configAreas, windows, docker, self,
+                AcmeClient.jdkHttp(), ChallengeServer::new, Thread::sleep, Clock.systemUTC(), journal);
         Duration interval = Duration.ofSeconds(Long.parseLong(env("ORENTA_MAINT_INTERVAL", "30")));
 
         String lastNote = null;
@@ -129,12 +138,40 @@ public final class Main {
                         problems++;
                     }
                 }
+                Map<String, Object> maintenance = new LinkedHashMap<>();
+                List<String> alarms = windows.sweep(manifest, result.signer());
+                for (String alarm : alarms) {
+                    log("alarm", Map.of("message", alarm));
+                }
+                if (!alarms.isEmpty()) {
+                    maintenance.put("alarms", alarms);
+                    problems++;
+                }
+                if (leads && manifest.maintenance().certificate() != null) {
+                    CertificateKeeper.Outcome cert = keeper.maybeRenew(manifest, result.signer());
+                    Map<String, Object> c = new LinkedHashMap<>();
+                    c.put("name", manifest.maintenance().certificate().name());
+                    c.put("state", cert.state());
+                    c.put("not_after", cert.notAfter());
+                    if (cert.problem() != null) {
+                        c.put("problem", cert.problem());
+                    }
+                    if ("failed".equals(cert.state())) {
+                        problems++;
+                    }
+                    if ("renewed".equals(cert.state()) || "failed".equals(cert.state())) {
+                        log("certificate", c);
+                    }
+                    maintenance.put("certificate", c);
+                }
+                maintenance.put("windows", windows.open().stream().map(NetworkWindows.Window::toMap).toList());
                 Map<String, Object> fields = new LinkedHashMap<>();
                 fields.put("version", manifest.version());
                 fields.put("leads", leads);
                 fields.put("problems", problems);
                 fields.put("targets", targets);
                 fields.put("files", filesStatus);
+                fields.put("maintenance", maintenance);
                 log("status", fields);
             });
             Thread.sleep(interval.toMillis());

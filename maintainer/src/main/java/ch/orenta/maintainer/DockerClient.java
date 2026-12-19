@@ -95,6 +95,14 @@ final class DockerClient implements ContainerEngine {
     }
 
     @Override
+    public void disconnect(String network, String container) throws IOException {
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("Container", container);
+        body.put("Force", false);
+        expect(request("POST", "/networks/" + enc(network) + "/disconnect", Json.write(body)), "disconnect " + network, 200);
+    }
+
+    @Override
     public void start(String name) throws IOException {
         expect(request("POST", "/containers/" + enc(name) + "/start", null), "start " + name, 204, 304);
     }

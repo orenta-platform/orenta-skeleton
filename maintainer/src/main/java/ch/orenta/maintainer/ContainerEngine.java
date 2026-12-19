@@ -22,6 +22,9 @@ interface ContainerEngine {
 
     void connect(String network, String container, Map<String, Object> endpoint) throws IOException;
 
+    /** Detaches a container from a network; the maintainer only detaches itself and its partner (E71). */
+    void disconnect(String network, String container) throws IOException;
+
     void start(String name) throws IOException;
 
     /** Removes a container; the maintainer only removes containers it created itself. */

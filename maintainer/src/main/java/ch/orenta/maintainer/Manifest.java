@@ -12,11 +12,48 @@ import java.util.regex.Pattern;
  * The signed manifest of the infrastructure (namespace orenta-infra). It alone decides what the
  * maintainer may touch; anything not listed is left alone.
  */
-record Manifest(long version, String issued, Set<String> allowedImages, List<Target> targets, List<ConfigFile> files) {
+record Manifest(long version, String issued, Set<String> allowedImages, List<Target> targets, List<ConfigFile> files,
+                Maintenance maintenance) {
 
     Manifest(long version, String issued, Set<String> allowedImages, List<Target> targets) {
-        this(version, issued, allowedImages, targets, List.of());
+        this(version, issued, allowedImages, targets, List.of(), Maintenance.NONE);
     }
+
+    Manifest(long version, String issued, Set<String> allowedImages, List<Target> targets, List<ConfigFile> files) {
+        this(version, issued, allowedImages, targets, files, Maintenance.NONE);
+    }
+
+    /**
+     * The frame for maintenance (E71): to which networks the maintainer may attach itself, for what purpose and
+     * for how long, and where it gets the certificate of the maintenance port. Nothing here means nothing is
+     * allowed: without a window the maintainer stays in its isolated network.
+     */
+    record Maintenance(List<NetworkWindow> networks, Certificate certificate) {
+        static final Maintenance NONE = new Maintenance(List.of(), null);
+
+        Optional<NetworkWindow> window(String purpose) {
+            return networks.stream().filter(w -> w.purpose().equals(purpose)).findFirst();
+        }
+    }
+
+    /** A network the maintainer may attach to for one purpose and at most {@code maxMinutes}; optionally a fixed address. */
+    record NetworkWindow(String purpose, String network, String ipv4, int maxMinutes) {
+    }
+
+    /**
+     * The certificate of the maintenance port: the maintainer creates its own key and gets the certificate over
+     * ACME (HTTP-01) while Traefik is healthy, through a route that exists only during issuance (E71).
+     */
+    record Certificate(String name, String acmeDirectory, int renewDays, String routeArea, int challengePort,
+                       String httpEntryPoint, String httpsEntryPoint, String traefikTarget, String contact) {
+    }
+
+    static final Set<String> PURPOSES = Set.of("certificate", "port");
+    /** File names the maintainer writes for itself; the manifest may not use them, and reconcile leaves them alone. */
+    static final String OWN_PREFIX = "orenta-maint-";
+    private static final Pattern DNS_NAME = Pattern.compile("(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}");
+    private static final Pattern IPV4 = Pattern.compile("((25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1?\\d?\\d)");
+    private static final Pattern ENTRY_POINT = Pattern.compile("[a-zA-Z][a-zA-Z0-9_-]{0,40}");
 
     enum Mode { OBSERVE, ADOPT, MANAGED, UPDATE }
 
@@ -101,7 +138,89 @@ record Manifest(long version, String issued, Set<String> allowedImages, List<Tar
         } else if (root.containsKey("files")) {
             throw new IllegalArgumentException("field 'files' must be a list");
         }
-        return new Manifest(version, issued, Set.copyOf(allowed), List.copyOf(targets), List.copyOf(files));
+        Maintenance maintenance = maintenance(root.get("maintenance"), names);
+        return new Manifest(version, issued, Set.copyOf(allowed), List.copyOf(targets), List.copyOf(files), maintenance);
+    }
+
+    private static Maintenance maintenance(Object raw, Set<String> targetNames) {
+        if (raw == null) {
+            return Maintenance.NONE;
+        }
+        if (!(raw instanceof Map<?, ?> m)) {
+            throw new IllegalArgumentException("field 'maintenance' must be an object");
+        }
+        List<NetworkWindow> windows = new ArrayList<>();
+        if (m.get("networks") instanceof List<?> list) {
+            Set<String> purposes = new HashSet<>();
+            for (Object o : list) {
+                if (!(o instanceof Map<?, ?> w)) {
+                    throw new IllegalArgumentException("every maintenance network must be an object");
+                }
+                String purpose = str(w, "purpose");
+                String network = str(w, "network");
+                String ipv4 = str(w, "ipv4_address");
+                long minutes = w.get("max_minutes") instanceof Long l ? l : -1;
+                if (purpose == null || !PURPOSES.contains(purpose) || !purposes.add(purpose)) {
+                    throw new IllegalArgumentException("maintenance network needs a unique purpose out of " + PURPOSES);
+                }
+                if (network == null || !NAME.matcher(network).matches()) {
+                    throw new IllegalArgumentException(purpose + ": no valid network name");
+                }
+                if (ipv4 != null && !IPV4.matcher(ipv4).matches()) {
+                    throw new IllegalArgumentException(purpose + ": ipv4_address is not an IPv4 address");
+                }
+                long limit = purpose.equals("certificate") ? 30 : 240;
+                if (minutes < 1 || minutes > limit) {
+                    throw new IllegalArgumentException(purpose + ": max_minutes must be 1 to " + limit);
+                }
+                windows.add(new NetworkWindow(purpose, network, ipv4, (int) minutes));
+            }
+        } else if (m.containsKey("networks")) {
+            throw new IllegalArgumentException("field 'maintenance.networks' must be a list");
+        }
+        Certificate certificate = null;
+        if (m.get("certificate") instanceof Map<?, ?> c) {
+            String name = str(c, "name");
+            String directory = str(c, "acme_directory");
+            long renew = c.get("renew_days") instanceof Long l ? l : 30;
+            String area = str(c, "route_area");
+            long port = c.get("challenge_port") instanceof Long l ? l : 8402;
+            String http = c.get("http_entry_point") == null ? "web" : str(c, "http_entry_point");
+            String https = c.get("https_entry_point") == null ? "websecure" : str(c, "https_entry_point");
+            String traefik = str(c, "traefik_target");
+            String contact = str(c, "contact");
+            if (name == null || !DNS_NAME.matcher(name).matches()) {
+                throw new IllegalArgumentException("maintenance.certificate: no valid DNS name: " + name);
+            }
+            if (directory == null || !directory.startsWith("https://")) {
+                throw new IllegalArgumentException("maintenance.certificate: acme_directory must be an https URL");
+            }
+            if (renew < 1 || renew > 60) {
+                throw new IllegalArgumentException("maintenance.certificate: renew_days must be 1 to 60");
+            }
+            if (area == null || !AREA.matcher(area).matches()) {
+                throw new IllegalArgumentException("maintenance.certificate: no valid route_area");
+            }
+            if (port < 1024 || port > 65535) {
+                throw new IllegalArgumentException("maintenance.certificate: challenge_port must be 1024 to 65535");
+            }
+            if (http == null || https == null || !ENTRY_POINT.matcher(http).matches() || !ENTRY_POINT.matcher(https).matches()) {
+                throw new IllegalArgumentException("maintenance.certificate: entry points must be simple names");
+            }
+            if (traefik == null || !targetNames.contains(traefik)) {
+                throw new IllegalArgumentException("maintenance.certificate: traefik_target must name a target of the manifest");
+            }
+            if (contact != null && !contact.matches("mailto:[^\\s\"<>]{3,200}")) {
+                throw new IllegalArgumentException("maintenance.certificate: contact must be a mailto: address");
+            }
+            if (windows.stream().noneMatch(w -> w.purpose().equals("certificate"))) {
+                throw new IllegalArgumentException("maintenance.certificate needs a network with purpose 'certificate'");
+            }
+            certificate = new Certificate(name, directory, (int) renew, area, (int) port, http, https, traefik, contact);
+        } else if (m.containsKey("certificate")) {
+            throw new IllegalArgumentException("field 'maintenance.certificate' must be an object");
+        }
+        return new Maintenance(List.copyOf(windows), certificate);
     }
 
     private static ConfigFile file(Object raw) {
@@ -116,6 +235,9 @@ record Manifest(long version, String issued, Set<String> allowedImages, List<Tar
         }
         if (name == null || !FILE_NAME.matcher(name).matches()) {
             throw new IllegalArgumentException("file name must be orenta-<name>.<yml|yaml|toml|conf|json>, got: " + name);
+        }
+        if (name.startsWith(OWN_PREFIX)) {
+            throw new IllegalArgumentException("file names starting with " + OWN_PREFIX + " belong to the maintainer itself: " + name);
         }
         if (content == null || content.length() > MAX_FILE) {
             throw new IllegalArgumentException(name + ": content must be text of at most " + MAX_FILE + " characters");

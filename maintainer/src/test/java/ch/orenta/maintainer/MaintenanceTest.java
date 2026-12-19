@@ -66,7 +66,8 @@ class MaintenanceTest {
                 "{\"certificate\":" + CERT + "}",
                 "{\"networks\":" + NETWORKS + ",\"certificate\":" + CERT.replace("https://acme", "http://acme") + "}",
                 "{\"networks\":" + NETWORKS + ",\"certificate\":" + CERT.replace("example-traefik-1", "other") + "}",
-                "{\"networks\":" + NETWORKS + ",\"certificate\":" + CERT.replace("maint.example.ch", "Bad_Name") + "}")) {
+                "{\"networks\":" + NETWORKS + ",\"certificate\":" + CERT.replace("maint.example.ch", "Bad_Name") + "}",
+                "{\"networks\":" + NETWORKS + ",\"certificate\":" + CERT.replace("maint.example.ch", "maint.example.ch") + "}")) {
             assertThrows(IllegalArgumentException.class, () -> manifest(bad), bad);
         }
         assertThrows(IllegalArgumentException.class, () -> Manifest.parse(
@@ -196,6 +197,119 @@ class MaintenanceTest {
             var no = c.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "other")).build(),
                     java.net.http.HttpResponse.BodyHandlers.ofString());
             assertEquals(404, no.statusCode());
+        }
+    }
+
+    private static final List<String> PAIR = List.of("infra-maintainer-a", "infra-maintainer-b");
+
+    private ManagerTest.FakeEngine pairEngine() {
+        ManagerTest.FakeEngine docker = new ManagerTest.FakeEngine();
+        docker.put("infra-maintainer-a", Map.of(), "running");
+        docker.put("infra-maintainer-b", Map.of(), "running");
+        return docker;
+    }
+
+    @Test
+    void aFailingConnectLeavesNoEntryAndKeepsTheOriginalException() throws Exception {
+        ManagerTest.FakeEngine fake = pairEngine();
+        int[] calls = new int[1];
+        ContainerEngine failing = (ContainerEngine) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {ContainerEngine.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("connect")) {
+                        throw new java.io.IOException("connect refused");
+                    }
+                    try {
+                        return method.invoke(fake, args);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    } finally {
+                        calls[0]++;
+                    }
+                });
+        Path shared = Files.createDirectory(dir.resolve("shared"));
+        NetworkWindows a = new NetworkWindows(failing, shared, "infra-maintainer-a", PAIR, null, new MutableClock());
+        java.io.IOException e = assertThrows(java.io.IOException.class, () -> a.open(good(), "x", "port", "test"));
+        assertEquals("connect refused", e.getMessage());
+        assertTrue(a.open().isEmpty(), "no entry stays behind");
+        assertTrue(Files.isRegularFile(shared.resolve(NetworkWindows.LOCK_FILE)));
+    }
+
+    @Test
+    void aWindowSurvivesTheSweepOfTheOtherInstanceBeforeItsNetworkIsAttached() throws Exception {
+        ManagerTest.FakeEngine docker = pairEngine();
+        MutableClock clock = new MutableClock();
+        Path shared = Files.createDirectory(dir.resolve("shared"));
+        NetworkWindows a = new NetworkWindows(docker, shared, "infra-maintainer-a", PAIR, null, clock);
+        NetworkWindows b = new NetworkWindows(docker, shared, "infra-maintainer-b", PAIR, null, clock);
+        Manifest m = good();
+        a.open(m, "x", "port", "test");
+        docker.disconnect("backend", "infra-maintainer-a"); // the entry is written, the network not yet attached
+        assertTrue(b.sweep(m, "x").isEmpty());
+        assertEquals(1, a.open().size(), "the entry of a stays");
+        assertEquals(1, b.open().size());
+        clock.now = clock.now.plusSeconds(3601);
+        assertTrue(b.sweep(m, "x").isEmpty(), "an expired entry of a detached maintainer is only removed");
+        assertTrue(a.open().isEmpty());
+    }
+
+    @Test
+    void aManifestChangeInTheMiddleOfAWindowLeadsToDetachAtTheNextSweep() throws Exception {
+        ManagerTest.FakeEngine docker = pairEngine();
+        MutableClock clock = new MutableClock();
+        Path shared = Files.createDirectory(dir.resolve("shared"));
+        NetworkWindows a = new NetworkWindows(docker, shared, "infra-maintainer-a", PAIR, null, clock);
+        NetworkWindows b = new NetworkWindows(docker, shared, "infra-maintainer-b", PAIR, null, clock);
+        a.open(good(), "x", "port", "test");
+        Manifest without = manifest("{\"networks\":[{\"purpose\":\"certificate\",\"network\":\"gateway\",\"max_minutes\":10}]}");
+        List<String> alarms = b.sweep(without, "x");
+        assertEquals(1, alarms.size(), alarms.toString());
+        assertTrue(a.attached("infra-maintainer-a").isEmpty(), "not attached for good");
+        assertTrue(a.open().isEmpty());
+    }
+
+    @Test
+    void closeDetachesByTheEntryEvenIfTheManifestForgotThePurpose() throws Exception {
+        ManagerTest.FakeEngine docker = pairEngine();
+        Path shared = Files.createDirectory(dir.resolve("shared"));
+        Journal journal = new Journal(shared, "a");
+        NetworkWindows a = new NetworkWindows(docker, shared, "infra-maintainer-a", PAIR, journal, new MutableClock());
+        a.open(good(), "x", "port", "test");
+        Manifest without = manifest("{\"networks\":[{\"purpose\":\"certificate\",\"network\":\"gateway\",\"max_minutes\":10}]}");
+        a.close(without, "x", "port", "done");
+        assertTrue(a.attached("infra-maintainer-a").isEmpty());
+        assertTrue(a.open().isEmpty());
+        assertTrue(Files.readString(shared.resolve("journal.jsonl")).contains("no longer in the manifest"));
+    }
+
+    @Test
+    void twoInstancesChangingTheSameFileLoseNoEntry() throws Exception {
+        ManagerTest.FakeEngine docker = pairEngine();
+        Path shared = Files.createDirectory(dir.resolve("shared"));
+        MutableClock clock = new MutableClock();
+        NetworkWindows a = new NetworkWindows(docker, shared, "infra-maintainer-a", PAIR, null, clock);
+        NetworkWindows b = new NetworkWindows(docker, shared, "infra-maintainer-b", PAIR, null, clock);
+        Manifest m = good();
+        Thread t = new Thread(() -> {
+            try {
+                for (int i = 0; i < 50; i++) {
+                    b.open(m, "x", "port", "b");
+                    b.close(m, "x", "port", "b");
+                }
+                b.open(m, "x", "port", "b");
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        t.start();
+        for (int i = 0; i < 50; i++) {
+            a.open(m, "x", "certificate", "a");
+            a.close(m, "x", "certificate", "a");
+        }
+        a.open(m, "x", "certificate", "a");
+        t.join();
+        assertEquals(2, a.open().size(), "both last entries are there");
+        try (var files = Files.list(shared)) {
+            assertTrue(files.noneMatch(p -> p.getFileName().toString().endsWith(".tmp")));
         }
     }
 }

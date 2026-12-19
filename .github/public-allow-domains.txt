@@ -1,0 +1,13 @@
+# Domains of public services that may appear in the public repo (R68). One per line, subdomains included.
+# Never add a domain of an installation here.
+github.com
+githubusercontent.com
+ghcr.io
+docker.io
+apache.org
+w3.org
+sigstore.dev
+letsencrypt.org
+example.com
+example.ch
+example.org

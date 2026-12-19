@@ -25,7 +25,7 @@ class AdopterTest {
     private static final String CONTAINER = """
             {"Id":"%s","Image":"sha256:img",
              "Config":{"Image":"eclipse-mosquitto:2",
-               "Env":["PATH=/usr/bin","TZ=Europe/Zurich","MQTT_PASSWORD=geheim","DB_URL=postgres://u:pw@db/x"],
+               "Env":["PATH=/usr/bin","TZ=Europe/Zurich","MQTT_PASSWORD=geheim","DB_URL=postgres://u:pw@example/x"],
                "Cmd":["mosquitto","-c","/mosquitto/config/mosquitto.conf"],
                "Labels":{"com.docker.compose.project":"example","com.docker.compose.service":"mosquitto",
                          "maintainer":"image","traefik.enable":"false"}},
@@ -58,7 +58,7 @@ class AdopterTest {
         Map<String, Object> doc = d.document();
 
         assertEquals("sha256:" + "b".repeat(64), doc.get("digest"));
-        assertEquals(Map.of("MQTT_PASSWORD", "geheim", "DB_URL", "postgres://u:pw@db/x"), d.secrets());
+        assertEquals(Map.of("MQTT_PASSWORD", "geheim", "DB_URL", "postgres://u:pw@example/x"), d.secrets());
         assertFalse(Json.write(doc).contains("geheim"), "secret value must never be in the draft");
         assertFalse(Json.write(doc).contains("u:pw"));
 
@@ -120,7 +120,7 @@ class AdopterTest {
             assertTrue(first.changed());
 
             Path env = secrets.resolve("example-mosquitto-1.env");
-            assertEquals("DB_URL=postgres://u:pw@db/x\nMQTT_PASSWORD=geheim\n", Files.readString(env));
+            assertEquals("DB_URL=postgres://u:pw@example/x\nMQTT_PASSWORD=geheim\n", Files.readString(env));
             assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(env)));
             assertTrue(Files.isRegularFile(shared.resolve("drafts/example-mosquitto-1.json")));
 

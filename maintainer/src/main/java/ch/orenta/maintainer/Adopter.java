@@ -36,7 +36,7 @@ final class Adopter {
     /** Variable names that count as secret unless the manifest lists them under plain_env. */
     private static final Pattern SECRET_NAME = Pattern.compile(
             "(?i).*(PASS|PWD|SECRET|TOKEN|KEY|CREDENTIAL|PRIVATE|SALT|COOKIE|AUTH|CERT).*");
-    /** A value with credentials in a URL, e.g. postgres://user:pw@host. */
+    /** A value with credentials in a URL, e.g. postgres://user:pw@example. */
     private static final Pattern URL_WITH_PASSWORD = Pattern.compile("[a-zA-Z][a-zA-Z0-9+.-]*://[^/\\s:@]+:[^/\\s@]+@.*");
 
     /** HostConfig fields that are defaults or handled elsewhere and never need a note. */

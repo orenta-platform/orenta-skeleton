@@ -27,7 +27,8 @@ import java.util.Map;
  *   <li>{@code ORENTA_MAINT_INTERVAL}: seconds between rounds, default 30</li>
  *   <li>{@code ORENTA_MAINT_ID}: a or b, the name of this maintainer in the pair</li>
  *   <li>{@code ORENTA_MAINT_SHARED}: folder shared by a and b: leader lock, drafts, journal</li>
- *   <li>{@code ORENTA_MAINT_SECRETS}: folder for the env files of adopted services</li>
+ *   <li>{@code ORENTA_MAINT_SECRETS}: <b>required</b> (no default, the maintainer refuses to start without it, R68):
+ *       folder for the env files of adopted services</li>
  *   <li>{@code ORENTA_MAINT_CONTAINER}: own container name, default {@code infra-maintainer-<id>}; used for
  *       network windows and as target of the route on time (E71)</li>
  *   <li>{@code ORENTA_MAINT_PAIR}: container names of the pair, default {@code infra-maintainer-a,infra-maintainer-b}</li>
@@ -63,7 +64,7 @@ public final class Main {
         Journal journal = new Journal(shared, id);
         Path secretsDir;
         try {
-            secretsDir = Path.of(required("ORENTA_MAINT_SECRETS"));
+            secretsDir = Path.of(RequiredEnv.get("ORENTA_MAINT_SECRETS"));
         } catch (IllegalStateException e) {
             log("fatal", Map.of("message", e.getMessage()));
             System.exit(2);
@@ -189,15 +190,6 @@ public final class Main {
     private static String env(String name, String fallback) {
         String value = System.getenv(name);
         return value == null || value.isBlank() ? fallback : value;
-    }
-
-    /** A value of the installation: no default in code, the maintainer refuses to start without it (R68). */
-    static String required(String name) {
-        String value = System.getenv(name);
-        if (value == null || value.isBlank()) {
-            throw new IllegalStateException("required environment variable " + name + " is missing or blank");
-        }
-        return value;
     }
 
     /** One JSON line per event on stdout, readable for docker logs and later for Orenta. */

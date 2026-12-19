@@ -1,63 +1,127 @@
 #!/usr/bin/env bash
 # Guard for the public repo (R68): no values of an installation in tracked files or commit authors.
-# Usage: bash .github/scripts/check-public.sh [BASE_REF]
-#   BASE_REF: commits BASE_REF..HEAD are checked for author e-mails (default: origin/main if present).
+# Usage: bash .github/scripts/check-public.sh [BASE [HEAD]]
+#   BASE..HEAD: the commits under review (author and committer mails); default BASE=origin/main, HEAD=HEAD.
+# Per-line escape: put "public-ok: <reason>" on the line (a reason is required).
+# Optional: PUBLIC_EXTRA_DENYLIST=<path> adds private patterns from outside the repo.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
+exec python3 -I - "${1:-}" "${2:-HEAD}" <<'PY'
+import os, re, subprocess, sys
 
-DENYLIST=".github/public-denylist.txt"
-fail=0
-report() { echo "FOUND ($1): $2"; fail=1; }
+base, head = sys.argv[1], sys.argv[2]
+DENY = ".github/public-denylist.txt"
+ALLOW_DOMAINS = ".github/public-allow-domains.txt"
+findings = []
 
-# Allowed e-mail addresses (ERE, anchored, case-insensitive).
-ALLOWED_MAIL='^(noreply@anthropic\.com|[A-Za-z0-9._%+-]+@users\.noreply\.github\.com|[A-Za-z0-9._%+-]+@example\.(com|ch|org))$'
-MAIL_RE='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
-# Private IPv4 ranges: 10/8, 172.16/12, 192.168/16.
-IP_RE='(^|[^0-9.])(10(\.[0-9]{1,3}){3}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}|192\.168(\.[0-9]{1,3}){2})($|[^0-9])'
-# Host paths (brackets keep this script from matching itself).
-PATH_RE='/opt/project[s]|/User[s]/|/hom[e]/[A-Za-z_]'
+def git(*a):
+    return subprocess.run(["git", *a], capture_output=True, text=True, check=False).stdout
 
-files=()
-while IFS= read -r -d '' f; do
-  [ -f "$f" ] && grep -Iq . "$f" 2>/dev/null && files+=("$f")
-done < <(git ls-files -z)
+def lines_of(path):
+    return [l.strip() for l in open(path, encoding="utf-8") if l.strip() and not l.lstrip().startswith("#")]
 
-for f in "${files[@]}"; do
-  while IFS= read -r m; do
-    [ -n "$m" ] || continue
-    printf '%s' "$m" | grep -qiE "$ALLOWED_MAIL" || report "e-mail" "$f: $m"
-  done < <(grep -ohE "$MAIL_RE" "$f" | sort -u)
-  grep -nE "$IP_RE" "$f" | while IFS= read -r l; do echo "FOUND (private IPv4): $f:$l"; done | grep . && fail=1
-  grep -nE "$PATH_RE" "$f" | while IFS= read -r l; do echo "FOUND (host path): $f:$l"; done | grep . && fail=1
-done
+ALLOWED_MAIL = re.compile(r"^(noreply@anthropic\.com|[A-Za-z0-9._%+-]+@users\.noreply\.github\.com|[A-Za-z0-9._%+-]+@example\.(com|ch|org))$", re.I)  # public-ok: the allowlist itself
+ALLOWED_COMMITTER = re.compile(r"^noreply@github\.com$", re.I)  # public-ok: the allowlist itself
+MAIL = re.compile(r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+)@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)")
+# hosts after "@" that are refs, not hosts: actions/checkout@v4, image@sha256:..., @refs/heads
+REFLIKE = re.compile(r"^(sha\d+|refs|v?\d[\w]*|[0-9a-f]{40})$", re.I)
+OKHOSTS = {"example", "localhost"}
+IPV4 = re.compile(r"(?<![0-9.])(10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|192\.168(?:\.\d{1,3}){2}"
+                  r"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2}|169\.254(?:\.\d{1,3}){2})(?![0-9])")
+IPV6 = re.compile(r"(?<![0-9A-Za-z:])(?:f[cd][0-9A-Fa-f]{2}|fe80)(?::[0-9A-Fa-f]{0,4}){2,}")
+HOSTPATH = re.compile(r"/opt/project[s]|/User[s]/|/hom[e]/[A-Za-z_]|/mn[t]/|/Volume[s]/|/roo[t]/|/sr[v]/(?!example/)")
+GENERIC_TLD = "com net org io dev app cloud info biz xyz online site tech eu us uk co me tv".split()
+COUNTRY_TLD = "ch de li at fr it nl be lu es".split()
+PRIVATE_TLD = "local lan internal intranet corp home arpa".split()
+TLDS = set(GENERIC_TLD + COUNTRY_TLD + PRIVATE_TLD)
+JAVA_ROOTS = {"java", "javax", "jdk", "sun", "org", "com", "ch", "net", "io"}
+DOMAIN = re.compile(r"(?<![A-Za-z0-9_.@/-])((?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+([A-Za-z]{2,}))(?![A-Za-z0-9_(-])(?!\.[A-Za-z0-9])")
+allowed = [d.lower() for d in lines_of(ALLOW_DOMAINS)] if os.path.exists(ALLOW_DOMAINS) else []
 
-# Denylist: generic ERE patterns, one per line, '#' starts a comment. Matches of example.* are tolerated.
-if [ -f "$DENYLIST" ]; then
-  while IFS= read -r pat; do
-    case "$pat" in ''|'#'*) continue ;; esac
-    for f in "${files[@]}"; do
-      [ "$f" = "$DENYLIST" ] && continue
-      grep -ohiE "$pat" "$f" | sed -E 's/[^a-zA-Z0-9]$//' | grep -viE '(^|\.)example\.[a-z]+$' | sort -u | while IFS= read -r m; do
-        echo "FOUND (denylist): $f: $m"
-      done | grep . && fail=1
-    done
-  done < "$DENYLIST"
-fi
+def domain_ok(host):
+    h = host.lower()
+    return any(h == d or h.endswith("." + d) for d in allowed)
 
-# Commit authors and committers of the commits under review.
-BASE="${1:-}"
-[ -z "$BASE" ] && git rev-parse -q --verify origin/main >/dev/null && BASE=origin/main
-if [ -n "$BASE" ] && git rev-parse -q --verify "$BASE" >/dev/null; then
-  while IFS= read -r a; do
-    [ -n "$a" ] || continue
-    printf '%s' "$a" | grep -qiE "$ALLOWED_MAIL" || report "commit e-mail" "$a"
-  done < <(git log "$BASE..HEAD" --format='%ae%n%ce' | sort -u)
-else
-  echo "note: no base ref, commit e-mails not checked"
-fi
+def java_text(line):
+    """In Java only string literals and comments can hold a host name (member access in code is not a host)."""
+    parts = re.findall(r'"(?:[^"\\]|\\.)*"', line)
+    m = re.search(r"//.*|/\*.*|^\s*\*.*", line)
+    if m:
+        parts.append(m.group(0))
+    return " ".join(parts)
 
-if [ "$fail" -ne 0 ]; then
-  echo "check-public: FAILED (values of an installation must not appear in the public repo, R68)"
-  exit 1
-fi
-echo "check-public: ok (${#files[@]} files)"
+def check_line(path, n, line):
+    where = f"{path}:{n}"
+    if "public-ok:" in line:
+        if re.search(r"public-ok:\s*\S", line):
+            return
+        findings.append((where, "escape marker without reason", "public-ok:"))
+    for m in MAIL.finditer(line):
+        host = m.group(2)
+        if "." in host:
+            if not ALLOWED_MAIL.match(m.group(0)):
+                findings.append((where, "e-mail address", m.group(0)))
+        elif host.lower() not in OKHOSTS and not REFLIKE.match(host):
+            findings.append((where, "user at host", m.group(0)))
+    for rx, kind in ((IPV4, "private IPv4"), (IPV6, "private IPv6"), (HOSTPATH, "host path")):
+        for m in rx.finditer(line):
+            findings.append((where, kind, m.group(0)))
+    text = java_text(line) if path.endswith(".java") else line
+    for m in DOMAIN.finditer(text):
+        host, tld = m.group(1), m.group(2).lower()
+        if tld not in TLDS or host.split(".")[0].lower() in JAVA_ROOTS or domain_ok(host):
+            continue
+        # drop the e-mail form, reported above
+        if "@" + host in text:
+            continue
+        findings.append((where, "domain not on the allowlist", host))
+
+files = []
+for f in git("ls-files", "-z").split("\0"):
+    if f and os.path.isfile(f):
+        try:
+            data = open(f, "rb").read()
+        except OSError:
+            continue
+        if b"\0" not in data:
+            files.append((f, data.decode("utf-8", "replace")))
+
+patterns = []
+for src in (DENY, os.environ.get("PUBLIC_EXTRA_DENYLIST", "")):
+    if src:
+        if not os.path.isfile(src):
+            print(f"check-public: denylist {src} not readable"); sys.exit(2)
+        patterns += [(re.compile(p, re.I), src == DENY) for p in lines_of(src)]
+
+for f, text in files:
+    for n, line in enumerate(text.splitlines(), 1):
+        check_line(f, n, line)
+        if f in (DENY,):
+            continue
+        for rx, _ in patterns:
+            for m in rx.finditer(line):
+                if "public-ok:" in line and re.search(r"public-ok:\s*\S", line):
+                    continue
+                findings.append((f"{f}:{n}", "denylist", "<match hidden>" if not _ else m.group(0)))
+
+# commits under review (merge commits are GitHub's own and skipped)
+if not base:
+    r = subprocess.run(["git", "rev-parse", "-q", "--verify", "origin/main"], capture_output=True, text=True)
+    base = "origin/main" if r.returncode == 0 else ""
+if base and subprocess.run(["git", "rev-parse", "-q", "--verify", base], capture_output=True).returncode == 0:
+    for row in git("log", "--no-merges", "--format=%h %ae %ce", f"{base}..{head}").splitlines():
+        sha, ae, ce = row.split(" ")
+        if not ALLOWED_MAIL.match(ae):
+            findings.append((f"commit {sha}", "author e-mail", ae))
+        if not (ALLOWED_MAIL.match(ce) or ALLOWED_COMMITTER.match(ce)):
+            findings.append((f"commit {sha}", "committer e-mail", ce))
+else:
+    print("note: no base ref, commit e-mails not checked")
+
+for where, kind, token in findings:
+    print(f"FOUND {where}: {kind}: {token}")
+if findings:
+    print(f"check-public: FAILED ({len(findings)} findings; values of an installation must not appear in the public repo, R68)")
+    sys.exit(1)
+print(f"check-public: ok ({len(files)} files)")
+PY

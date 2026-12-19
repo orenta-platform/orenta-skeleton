@@ -1,7 +1,6 @@
-# Generic patterns (ERE, case-insensitive) that must not appear in tracked files of the public repo (R68).
+# Generic patterns (Python regex, case-insensitive) that must not appear in tracked files (R68).
 # Only generic patterns here, never a real value of an installation (not even the domain).
-# Matches of example.<tld> are tolerated.
-# Host names under a country TLD (Java packages such as ch.orenta.* do not match: the TLD must follow a label).
-[a-z0-9-]+(\.[a-z0-9-]+)*\.(ch|de|li|at|fr|it)([^a-z0-9_-]|$)
-# Names of private networks
-[a-z0-9-]+\.(local|lan|internal|intranet|corp|home\.arpa)([^a-z0-9_-]|$)
+# Private values are supplied from outside through the environment variable PUBLIC_EXTRA_DENYLIST (path to a file
+# of the same format); that file is never part of the repo.
+# URLs with credentials or ssh user at host
+(ssh|sftp|git)://[^\s/]*@

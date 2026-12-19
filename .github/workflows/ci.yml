@@ -15,11 +15,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: No values of an installation in the public repo (R68)
-        run: |
-          base=""
-          if [ "${{ github.event_name }}" = "pull_request" ]; then base="origin/${{ github.base_ref }}"; fi
-          bash .github/scripts/check-public.sh "$base"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash .github/scripts/check-public.sh "$BASE_SHA" "$HEAD_SHA"
 
   verify:
     runs-on: ubuntu-24.04

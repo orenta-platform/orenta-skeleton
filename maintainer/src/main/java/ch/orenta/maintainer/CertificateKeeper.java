@@ -1,0 +1,280 @@
+package ch.orenta.maintainer;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.X509EncodedKeySpec;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * Keeps the certificate of the maintenance port valid (E71). While Traefik is healthy and the certificate is due
+ * (missing, older than {@code renew_days}, or less than a week left) the leader opens the certificate window:
+ * it attaches itself to the network named in the manifest, writes a route on time for the challenge path into
+ * Traefik's folder, answers the HTTP-01 challenge, stores key and certificate, and removes the route and detaches
+ * again in every case. A failure waits six hours before the next try, so the ACME server is not pressed.
+ * Keys are made here and stored with mode 0600; they never leave the maintainer.
+ */
+final class CertificateKeeper {
+
+    static final String ROUTE_FILE = Manifest.OWN_PREFIX + "acme.yml";
+    static final Duration BACKOFF = Duration.ofHours(6);
+    static final Duration MIN_LEFT = Duration.ofDays(7);
+
+    record Outcome(String state, String notAfter, String problem) {
+    }
+
+    interface ServerFactory {
+        ChallengeServer open(int port) throws IOException;
+    }
+
+    private final Path dir;
+    private final Map<String, Path> areas;
+    private final NetworkWindows windows;
+    private final ContainerEngine docker;
+    private final String self;
+    private final AcmeClient.Http http;
+    private final ServerFactory servers;
+    private final AcmeClient.Sleeper sleeper;
+    private final Clock clock;
+    private final Journal journal;
+
+    CertificateKeeper(Path dir, Map<String, Path> areas, NetworkWindows windows, ContainerEngine docker, String self,
+                      AcmeClient.Http http, ServerFactory servers, AcmeClient.Sleeper sleeper, Clock clock, Journal journal) {
+        this.dir = dir;
+        this.areas = Map.copyOf(areas);
+        this.windows = windows;
+        this.docker = docker;
+        this.self = self;
+        this.http = http;
+        this.servers = servers;
+        this.sleeper = sleeper;
+        this.clock = clock;
+        this.journal = journal;
+    }
+
+    /** The current certificate of the name, if there is a readable one. */
+    Optional<X509Certificate> current(String name) {
+        Path crt = dir.resolve(name + ".crt");
+        if (!Files.isRegularFile(crt)) {
+            return Optional.empty();
+        }
+        try {
+            CertificateFactory f = CertificateFactory.getInstance("X.509");
+            return Optional.of((X509Certificate) f.generateCertificate(new ByteArrayInputStream(Files.readAllBytes(crt))));
+        } catch (IOException | GeneralSecurityException e) {
+            return Optional.empty();
+        }
+    }
+
+    boolean due(Manifest.Certificate c, Optional<X509Certificate> cert) {
+        if (cert.isEmpty()) {
+            return true;
+        }
+        Instant now = clock.instant();
+        Instant notBefore = cert.get().getNotBefore().toInstant();
+        Instant notAfter = cert.get().getNotAfter().toInstant();
+        return !now.isBefore(notBefore.plus(Duration.ofDays(c.renewDays()))) || now.plus(MIN_LEFT).isAfter(notAfter);
+    }
+
+    Outcome maybeRenew(Manifest manifest, String actor) {
+        Manifest.Certificate c = manifest.maintenance().certificate();
+        if (c == null) {
+            return new Outcome("none", null, null);
+        }
+        Optional<X509Certificate> cert = current(c.name());
+        String notAfter = cert.map(x -> x.getNotAfter().toInstant().toString()).orElse(null);
+        if (!due(c, cert)) {
+            return new Outcome("valid", notAfter, null);
+        }
+        Optional<Instant> failed = lastFailure();
+        if (failed.isPresent() && clock.instant().isBefore(failed.get().plus(BACKOFF))) {
+            return new Outcome("waiting", notAfter, "last attempt failed at " + failed.get() + "; next try after six hours");
+        }
+        if (!traefikHealthy(c.traefikTarget())) {
+            return new Outcome("waiting", notAfter, "Traefik is not healthy; the certificate is renewed only while it is");
+        }
+        Path area = areas.get(c.routeArea());
+        if (area == null || !Files.isDirectory(area)) {
+            return new Outcome("failed", notAfter, "no folder mounted for route area '" + c.routeArea() + "'");
+        }
+        try {
+            String chain = renew(manifest, actor, c, area);
+            X509Certificate fresh = (X509Certificate) CertificateFactory.getInstance("X.509")
+                    .generateCertificate(new ByteArrayInputStream(chain.getBytes(StandardCharsets.US_ASCII)));
+            String until = fresh.getNotAfter().toInstant().toString();
+            journal(manifest, actor, "certificate issued", c.name(), Map.of("not_after", until));
+            Files.deleteIfExists(dir.resolve("last-failure"));
+            return new Outcome("renewed", until, null);
+        } catch (IOException | GeneralSecurityException | RuntimeException e) {
+            recordFailure();
+            journal(manifest, actor, "certificate failed", c.name(), Map.of("problem", String.valueOf(e.getMessage())));
+            return new Outcome("failed", notAfter, String.valueOf(e.getMessage()));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Outcome("failed", notAfter, "interrupted");
+        }
+    }
+
+    private String renew(Manifest manifest, String actor, Manifest.Certificate c, Path area)
+            throws IOException, GeneralSecurityException, InterruptedException {
+        Files.createDirectories(dir);
+        KeyPair account = accountKey();
+        KeyPair certKey = Jws.newKey();
+        Path route = area.resolve(ROUTE_FILE);
+        String reason = "certificate " + c.name();
+        windows.open(manifest, actor, "certificate", reason);
+        try (ChallengeServer server = servers.open(c.challengePort())) {
+            ConfigWriter.write(route, route(c));
+            journal(manifest, actor, "route on time written", c.routeArea() + "/" + ROUTE_FILE, Map.of("name", c.name()));
+            sleeper.sleep(10_000);
+            String chain = new AcmeClient(http, c.acmeDirectory(), sleeper).issue(account, certKey, c.name(), c.contact(), server);
+            writeSecret(dir.resolve(c.name() + ".key"), pem("PRIVATE KEY", certKey.getPrivate().getEncoded()));
+            writeSecret(dir.resolve(c.name() + ".crt"), chain);
+            return chain;
+        } finally {
+            try {
+                if (Files.deleteIfExists(route)) {
+                    journal(manifest, actor, "route on time removed", c.routeArea() + "/" + ROUTE_FILE, Map.of("name", c.name()));
+                }
+            } finally {
+                windows.close(manifest, actor, "certificate", reason);
+            }
+        }
+    }
+
+    /** The temporary route: both entry points, only the challenge path of the name, to this maintainer. */
+    String route(Manifest.Certificate c) {
+        String rule = "Host(`" + c.name() + "`) && PathPrefix(`" + ChallengeServer.PREFIX + "`)";
+        return """
+                # Route on time of the infra-maintainer for the certificate of the maintenance port (E71).
+                # Exists only while the certificate is issued; removed afterwards. Do not edit.
+                http:
+                  routers:
+                    orenta-maint-acme:
+                      rule: "%1$s"
+                      entryPoints: [%2$s]
+                      priority: 10000
+                      service: orenta-maint-acme
+                    orenta-maint-acme-tls:
+                      rule: "%1$s"
+                      entryPoints: [%3$s]
+                      priority: 10000
+                      service: orenta-maint-acme
+                      tls: {}
+                  services:
+                    orenta-maint-acme:
+                      loadBalancer:
+                        servers:
+                          - url: "http://%4$s:%5$d"
+                """.formatted(rule, c.httpEntryPoint(), c.httpsEntryPoint(), self, c.challengePort());
+    }
+
+    @SuppressWarnings("unchecked")
+    private boolean traefikHealthy(String target) {
+        try {
+            Optional<Map<String, Object>> t = docker.inspect(target);
+            if (t.isEmpty() || !(t.get().get("State") instanceof Map<?, ?> s)) {
+                return false;
+            }
+            Map<String, Object> state = (Map<String, Object>) s;
+            if (!Boolean.TRUE.equals(state.get("Running"))) {
+                return false;
+            }
+            return !(state.get("Health") instanceof Map<?, ?> h) || !"unhealthy".equals(h.get("Status"));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private KeyPair accountKey() throws IOException, GeneralSecurityException {
+        Path priv = dir.resolve("account.key");
+        Path pub = dir.resolve("account.pub");
+        if (Files.isRegularFile(priv) && Files.isRegularFile(pub)) {
+            KeyFactory f = KeyFactory.getInstance("EC");
+            return new KeyPair(f.generatePublic(new X509EncodedKeySpec(unpem(Files.readString(pub)))),
+                    f.generatePrivate(new PKCS8EncodedKeySpec(unpem(Files.readString(priv)))));
+        }
+        KeyPair k = Jws.newKey();
+        writeSecret(priv, pem("PRIVATE KEY", k.getPrivate().getEncoded()));
+        writeSecret(pub, pem("PUBLIC KEY", k.getPublic().getEncoded()));
+        return k;
+    }
+
+    private Optional<Instant> lastFailure() {
+        try {
+            Path f = dir.resolve("last-failure");
+            return Files.isRegularFile(f) ? Optional.of(Instant.parse(Files.readString(f).strip())) : Optional.empty();
+        } catch (IOException | RuntimeException e) {
+            return Optional.empty();
+        }
+    }
+
+    private void recordFailure() {
+        try {
+            Files.createDirectories(dir);
+            Files.writeString(dir.resolve("last-failure"), clock.instant().toString());
+        } catch (IOException ignored) {
+            // the journal has the failure anyway
+        }
+    }
+
+    static String pem(String type, byte[] der) {
+        return "-----BEGIN " + type + "-----\n" + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII))
+                .encodeToString(der) + "\n-----END " + type + "-----\n";
+    }
+
+    static byte[] unpem(String pem) {
+        StringBuilder b = new StringBuilder();
+        for (String line : pem.split("\n")) {
+            if (!line.startsWith("-----")) {
+                b.append(line.strip());
+            }
+        }
+        return Base64.getDecoder().decode(b.toString());
+    }
+
+    /** Writes a file only the maintainer may read (0600), replacing it in one step. */
+    static void writeSecret(Path file, String content) throws IOException {
+        Path tmp = file.resolveSibling("." + file.getFileName() + ".tmp");
+        Files.deleteIfExists(tmp);
+        Files.createFile(tmp, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        Files.writeString(tmp, content, StandardCharsets.US_ASCII);
+        try {
+            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private void journal(Manifest m, String actor, String what, String target, Map<String, ?> detail) {
+        if (journal == null) {
+            return;
+        }
+        try {
+            journal.append(new Journal.Entry(what, target, m.version(), actor, "certificate", detail));
+        } catch (IOException e) {
+            Main.log("journal", Map.of("problem", e.getMessage()));
+        }
+    }
+
+    static List<String> files(String name) {
+        return List.of(name + ".key", name + ".crt", "account.key", "account.pub");
+    }
+}

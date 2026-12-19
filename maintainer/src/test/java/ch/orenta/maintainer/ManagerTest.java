@@ -90,8 +90,26 @@ class ManagerTest {
         }
 
         @Override
+        @SuppressWarnings("unchecked")
         public void connect(String network, String container, Map<String, Object> endpoint) {
             calls.add("connect " + network);
+            Map<String, Object> c = containers.get(container);
+            if (c != null) {
+                Map<String, Object> settings = (Map<String, Object>) c.computeIfAbsent("NetworkSettings",
+                        k -> new HashMap<>(Map.of("Networks", new HashMap<String, Object>())));
+                ((Map<String, Object>) settings.get("Networks")).put(network, endpoint);
+            }
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public void disconnect(String network, String container) {
+            calls.add("disconnect " + network + " " + container);
+            Map<String, Object> c = containers.get(container);
+            if (c != null && c.get("NetworkSettings") instanceof Map<?, ?> settings
+                    && settings.get("Networks") instanceof Map<?, ?> nets) {
+                ((Map<String, Object>) nets).remove(network);
+            }
         }
 
         @Override

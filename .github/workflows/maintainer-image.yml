@@ -3,7 +3,7 @@ name: maintainer-image
 # Builds the infra-maintainer as a static Native Image (musl), packs it FROM scratch,
 # pushes it to ghcr.io and signs it with cosign keyless (R13, E30).
 # Pull requests build and test only; nothing is pushed or signed there.
-# Signing packages or manifests never happens here: only the owner signs, from the stick (E22, R42).
+# Signing packages or manifests never happens here: only the owner signs, from the stick (E22, R0).
 
 on:
   pull_request:

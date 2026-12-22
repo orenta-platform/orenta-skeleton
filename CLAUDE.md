@@ -2,6 +2,7 @@
 
 Wahrheit ist das Dokument «Orenta: Zielarchitektur» (https://claude.ai/artifact/SABVTmnkuH19WAo2VxPr9J),
 v. a. Regeln R1–R70, Entscheide E1–E77, Korrekturen K1–K132, «Einrichten und Start», Umsetzungsplan.
+Zuerst den Einstieg lesen (E93): Kern und Ordnung für Agenten.
 
 ## Regeln für die Arbeit hier
 
@@ -19,10 +20,9 @@ v. a. Regeln R1–R70, Entscheide E1–E77, Korrekturen K1–K132, «Einrichten 
 
 ## Vor jeder Frage an den Eigentümer
 
-1. Die fünf Fragen (R46) für das, was ansteht, selbst beantworten: was, mit wem zugleich, wo, wann, wodurch bzw. womit.
-2. Jede Antwort an der Quelle belegen, nicht aus dem Gedächtnis oder einer lokalen Kopie: Konfiguration und Labels
-   der Container (`stack_file`), `containers`, `maintainer_status`, `maintainer_journal`, GitHub (frisch geholt),
-   das Buch im Wortlaut und die Datenbank (bis MVP 1 halten die Repos die Quelle als Behelf, E72).
-3. Fragen nur, was danach offen bleibt. In der Frage nennen, was geprüft wurde und wo.
-4. Aufträge an Agenten enthalten die Regeln und Belege im Wortlaut, auf die sie sich stützen sollen (E73, R63).
+1. Das Konzept auf das anwenden, was ansteht (Einstieg und Kern, siehe Projekt bzw. Ordnung für Agenten).
+2. Quellen für Belege: Konfiguration und Labels der Container (`stack_file`), `containers`, `maintainer_status`,
+   `maintainer_journal`, GitHub, das Buch, die Datenbank und die Repos (E72).
+3. Für Fragen an den Eigentümer: R83.
+4. Für Aufträge an Agenten: E73, R63.
 5. Abläufe stehen in den Repos (z. B. orenta-infra `docs/ausrollen.md`) und werden Schritt für Schritt abgehakt.

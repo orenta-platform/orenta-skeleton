@@ -56,3 +56,7 @@ Eine KI: die neue Sitzung von Claude Code in diesem Repo.
 - **Was:** Die Sitzung bekommt den Link des Wegweisers, das Protokoll belegt es, und sie weiss
   ohne das frühere Gespräch, was zu tun ist: Probe bestanden, Phase Reflexe fertig gebaut, MVP 0
   abgeschlossen.
+
+## Ort von Ergebnis und Spur
+
+Das Driftjournal und das Zeitjournal; die Orte nennt der Wegweiser.

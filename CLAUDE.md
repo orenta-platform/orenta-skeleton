@@ -19,7 +19,7 @@ Solange es `docs/uebergabe.md` gibt: diese Übergabe lesen und befolgen.
 
 ## Vor jeder Frage an den Eigentümer
 
-1. Das Konzept auf das anwenden, was ansteht (Einstieg und Kern, siehe Projekt bzw. Ordnung für Agenten).
+1. Das Konzept auf das anwenden, was ansteht; sein Ort steht im Wegweiser.
 2. Quellen für Belege: Konfiguration und Labels der Container (`stack_file`), `containers`, `maintainer_status`,
    `maintainer_journal`, GitHub, das Buch, die Datenbank und die Repos (E72).
 3. Für Fragen an den Eigentümer: R83.

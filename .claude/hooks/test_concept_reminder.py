@@ -12,7 +12,7 @@ from pathlib import Path
 HOOKS = Path(__file__).resolve().parent
 SCRIPT = HOOKS / "concept_reminder.py"
 EVENTS = ("SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolUse", "PostToolUseFailure")
-LOCATION = "https://example.org/concept"
+LOCATION = "https://example.org/signpost"
 SECRET = "DO-NOT-LOG-7f3a"
 
 
@@ -51,7 +51,7 @@ class ConceptReminderTest(unittest.TestCase):
     def test_every_event_reminds_and_is_recorded(self):
         for event in EVENTS:
             self.assertEqual(
-                f"Wende das Konzept auf diesen Schritt an. Ort: {LOCATION}.",
+                f"Wende das Konzept auf diesen Schritt an. Wegweiser: {LOCATION}.",
                 self.context(event))
         self.assertEqual(list(EVENTS), [entry["event"] for entry in self.log()])
 
@@ -76,7 +76,7 @@ class ConceptReminderTest(unittest.TestCase):
     def test_unusable_location_is_named(self):
         for location in (None, "", 7, "https://example.org/a b", "two\nlines"):
             self.write_concept({"location": location})
-            self.assertIn("Ort: fehlt", self.context("UserPromptSubmit"))
+            self.assertIn("Wegweiser: fehlt", self.context("UserPromptSubmit"))
 
     def test_missing_or_broken_concept_file(self):
         for content in ("{broken", "[]", "", None):
@@ -86,7 +86,7 @@ class ConceptReminderTest(unittest.TestCase):
                 self.write_concept(content)
             for event in EVENTS:
                 line = self.context(event)
-                self.assertIn("Ort: fehlt", line)
+                self.assertIn("Wegweiser: fehlt", line)
 
     def test_broken_input(self):
         for stdin in ("", "not json", "[1]"):

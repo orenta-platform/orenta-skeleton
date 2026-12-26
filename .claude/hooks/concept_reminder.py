@@ -1,6 +1,7 @@
 """Claude Code hook: remind the actor to apply the concept, and record that the hook ran.
 
-Emits one short line with the location read from .claude/concept.json. It never
+Emits one short line with the link to the signpost read from .claude/concept.json; the
+signpost lists where the concept and all other documents are. It never
 blocks (exit code is always 0), changes nothing but its own local log, and never records the
 content of a message, a tool input or a tool result.
 """
@@ -30,7 +31,7 @@ def read_input():
 
 
 def read_location(root):
-    """Return the location of the concept, or None if it is missing or unusable."""
+    """Return the link to the signpost, or None if it is missing or unusable."""
     try:
         data = json.loads((root / ".claude" / "concept.json").read_text(encoding="utf-8"))
         value = data.get("location")
@@ -40,7 +41,7 @@ def read_location(root):
 
 
 def reminder(location):
-    return "Wende das Konzept auf diesen Schritt an. Ort: {}.".format(
+    return "Wende das Konzept auf diesen Schritt an. Wegweiser: {}.".format(
         location or "fehlt (.claude/concept.json prüfen)")
 
 

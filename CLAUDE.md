@@ -1,8 +1,6 @@
 # CLAUDE.md – orenta-skeleton
 
-Der Ort des Konzepts steht in `.claude/concept.json`.
-Die Architektur des Produkts mit dem Umsetzungsplan: «Orenta: Zielarchitektur»
-(https://claude.ai/artifact/SABVTmnkuH19WAo2VxPr9J).
+Zuerst den Wegweiser öffnen; er nennt die Orte aller Dokumente. Sein Link steht in `.claude/concept.json`.
 Solange es `docs/uebergabe.md` gibt: diese Übergabe lesen und befolgen.
 
 ## Regeln für die Arbeit hier

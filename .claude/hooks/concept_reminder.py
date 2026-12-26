@@ -1,6 +1,6 @@
 """Claude Code hook: remind the actor to apply the concept, and record that the hook ran.
 
-Emits one short line with the location and version read from .claude/concept.json. It never
+Emits one short line with the location read from .claude/concept.json. It never
 blocks (exit code is always 0), changes nothing but its own local log, and never records the
 content of a message, a tool input or a tool result.
 """
@@ -14,7 +14,6 @@ from pathlib import Path
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolUse", "PostToolUseFailure")
 LOCATION = re.compile(r"https://[^\s\"'<>]{1,200}")
-VERSION = re.compile(r"[\w][\w .:-]{0,63}")
 
 
 def project_dir():
@@ -30,27 +29,22 @@ def read_input():
     return data if isinstance(data, dict) else {}
 
 
-def read_concept(root):
-    """Return (location, version); None stands for a value that is missing or unusable."""
+def read_location(root):
+    """Return the location of the concept, or None if it is missing or unusable."""
     try:
         data = json.loads((root / ".claude" / "concept.json").read_text(encoding="utf-8"))
-        values = data.get("location"), data.get("version")
+        value = data.get("location")
     except Exception:
-        return None, None
-    return tuple(
-        value if isinstance(value, str) and pattern.fullmatch(value) else None
-        for value, pattern in zip(values, (LOCATION, VERSION))
-    )
+        return None
+    return value if isinstance(value, str) and LOCATION.fullmatch(value) else None
 
 
-def reminder(location, version):
-    return "Wende das Konzept auf diesen Schritt an. Ort: {}. Fassung: {}.".format(
-        location or "fehlt (.claude/concept.json prüfen)",
-        version or "fehlt (.claude/concept.json prüfen)",
-    )
+def reminder(location):
+    return "Wende das Konzept auf diesen Schritt an. Ort: {}.".format(
+        location or "fehlt (.claude/concept.json prüfen)")
 
 
-def record(root, event, data, version):
+def record(root, event, data):
     folder = root / ".claude" / "hook-log"
     folder.mkdir(parents=True, exist_ok=True)
     tool = data.get("tool_name")
@@ -59,7 +53,6 @@ def record(root, event, data, version):
         "event": event,
         "actor": "subagent" if data.get("agent_id") else "main",
         "tool": re.sub(r"[^\w.:-]", "_", tool)[:100] if isinstance(tool, str) else None,
-        "version": version,
     }
     with open(folder / "hooks.jsonl", "a", encoding="utf-8") as log:
         log.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -72,12 +65,11 @@ def main():
     if event not in EVENTS:
         return
     root = project_dir()
-    location, version = read_concept(root)
     output = {"hookSpecificOutput": {"hookEventName": event,
-                                     "additionalContext": reminder(location, version)}}
+                                     "additionalContext": reminder(read_location(root))}}
     # ASCII output, so that the console encoding cannot make printing fail.
     print(json.dumps(output), flush=True)
-    record(root, event, data, version or "fehlt")
+    record(root, event, data)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ class ConceptReminderTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         (self.root / ".claude").mkdir()
-        self.write_concept({"location": LOCATION, "version": "f1"})
+        self.write_concept({"location": LOCATION})
 
     def write_concept(self, content):
         text = content if isinstance(content, str) else json.dumps(content)
@@ -51,10 +51,9 @@ class ConceptReminderTest(unittest.TestCase):
     def test_every_event_reminds_and_is_recorded(self):
         for event in EVENTS:
             self.assertEqual(
-                f"Wende das Konzept auf diesen Schritt an. Ort: {LOCATION}. Fassung: f1.",
+                f"Wende das Konzept auf diesen Schritt an. Ort: {LOCATION}.",
                 self.context(event))
         self.assertEqual(list(EVENTS), [entry["event"] for entry in self.log()])
-        self.assertEqual({"f1"}, {entry["version"] for entry in self.log()})
 
     def test_actor_and_tool(self):
         self.context("PostToolUse", json.dumps({"tool_name": "Read"}))
@@ -68,21 +67,16 @@ class ConceptReminderTest(unittest.TestCase):
                               "tool_response": {"stdout": SECRET}, "error": SECRET})
         for event in EVENTS:
             self.assertNotIn(SECRET, self.run_hook(event, payload))
-        self.assertEqual({"time", "event", "actor", "tool", "version"},
+        self.assertEqual({"time", "event", "actor", "tool"},
                          {key for entry in self.log() for key in entry})
         for path in self.root.rglob("*"):
             if path.is_file():
                 self.assertNotIn(SECRET, path.read_text(encoding="utf-8"))
 
-    def test_placeholder_version_is_named(self):
-        self.write_concept({"location": LOCATION, "version": "noch nicht angenommen"})
-        self.assertIn("Fassung: noch nicht angenommen.", self.context("SessionStart"))
-
-    def test_missing_version_is_named(self):
-        for version in (None, "", 7, "two\nlines"):
-            self.write_concept({"location": LOCATION, "version": version})
-            self.assertIn("Fassung: fehlt", self.context("UserPromptSubmit"))
-        self.assertEqual({"fehlt"}, {entry["version"] for entry in self.log()})
+    def test_unusable_location_is_named(self):
+        for location in (None, "", 7, "https://example.org/a b", "two\nlines"):
+            self.write_concept({"location": location})
+            self.assertIn("Ort: fehlt", self.context("UserPromptSubmit"))
 
     def test_missing_or_broken_concept_file(self):
         for content in ("{broken", "[]", "", None):
@@ -93,7 +87,6 @@ class ConceptReminderTest(unittest.TestCase):
             for event in EVENTS:
                 line = self.context(event)
                 self.assertIn("Ort: fehlt", line)
-                self.assertIn("Fassung: fehlt", line)
 
     def test_broken_input(self):
         for stdin in ("", "not json", "[1]"):

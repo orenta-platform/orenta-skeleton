@@ -1,8 +1,9 @@
 # CLAUDE.md – orenta-skeleton
 
-Wahrheit ist das Dokument «Orenta: Zielarchitektur» (https://claude.ai/artifact/SABVTmnkuH19WAo2VxPr9J),
-v. a. Regeln R1–R70, Entscheide E1–E77, Korrekturen K1–K132, «Einrichten und Start», Umsetzungsplan.
-Zuerst den Einstieg lesen (E93): Kern und Ordnung für Agenten.
+Ort und Fassung des Konzepts stehen in `.claude/concept.json`; zuerst den Einstieg lesen (E93).
+Die Architektur des Produkts mit dem Umsetzungsplan: «Orenta: Zielarchitektur»
+(https://claude.ai/artifact/SABVTmnkuH19WAo2VxPr9J).
+Solange es `docs/uebergabe.md` gibt: diese Übergabe lesen und befolgen.
 
 ## Regeln für die Arbeit hier
 

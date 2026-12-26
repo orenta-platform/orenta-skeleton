@@ -28,3 +28,7 @@ secrets/
 
 # Native binary, copied into the image folder only in the workflow
 maintainer/image/orenta-maintainer
+
+# Claude Code hooks: local log, never committed
+.claude/hook-log/
+__pycache__/

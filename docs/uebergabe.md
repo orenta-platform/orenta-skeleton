@@ -22,6 +22,16 @@ In dieser Reihenfolge:
 2. Die Phase Reflexe fertig bauen.
 3. MVP 0 nach dem Umsetzungsplan abschliessen.
 
+## Objekt
+
+Worauf sich die Aufgabe richtet:
+
+- die Phase Reflexe und MVP 0 des Produkts, wie sie der Umsetzungsplan führt. Er steht in der Architektur;
+  dorthin führt der Wegweiser.
+- dieses Repo.
+
+Begonnen wird erst, wenn der Eigentümer die Sitzung startet.
+
 ## Beziehungen
 
 - `.claude/settings.json` und `.claude/hooks/`: der Hook, der bei jedem Schritt den Wegweiser nennt

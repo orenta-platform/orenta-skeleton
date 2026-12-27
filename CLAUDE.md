@@ -1,8 +1,7 @@
 # CLAUDE.md – orenta-skeleton
 
-Wahrheit ist das Dokument «Orenta: Zielarchitektur» (https://claude.ai/artifact/SABVTmnkuH19WAo2VxPr9J),
-v. a. Regeln R1–R70, Entscheide E1–E77, Korrekturen K1–K132, «Einrichten und Start», Umsetzungsplan.
-Zuerst den Einstieg lesen (E93): Kern und Ordnung für Agenten.
+Zuerst den Wegweiser öffnen; er nennt die Orte aller Dokumente. Sein Link steht in `.claude/concept.json`.
+Solange es `docs/uebergabe.md` gibt: diese Übergabe lesen und befolgen.
 
 ## Regeln für die Arbeit hier
 
@@ -20,7 +19,7 @@ Zuerst den Einstieg lesen (E93): Kern und Ordnung für Agenten.
 
 ## Vor jeder Frage an den Eigentümer
 
-1. Das Konzept auf das anwenden, was ansteht (Einstieg und Kern, siehe Projekt bzw. Ordnung für Agenten).
+1. Das Konzept auf das anwenden, was ansteht; sein Ort steht im Wegweiser.
 2. Quellen für Belege: Konfiguration und Labels der Container (`stack_file`), `containers`, `maintainer_status`,
    `maintainer_journal`, GitHub, das Buch, die Datenbank und die Repos (E72).
 3. Für Fragen an den Eigentümer: R83.

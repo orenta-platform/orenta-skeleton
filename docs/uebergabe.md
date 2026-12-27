@@ -19,13 +19,15 @@ In dieser Reihenfolge:
    - Die geltende Fassung steht zuoberst im Konzept; die Sitzung schreibt sie in ihre Spur.
 
    Geht eines davon nicht, anhalten und dem Auftraggeber melden.
-2. Die Phase Reflexe fertig bauen.
-3. MVP 0 nach dem Umsetzungsplan abschliessen.
+2. Die laufende Arbeit an der Fassung des Konzepts abschliessen; Ort: Wegweiser, Arbeitsdokumente.
+3. Die Phase Reflexe fertig bauen.
+4. MVP 0 nach dem Umsetzungsplan abschliessen.
 
 ## Objekt
 
 Worauf sich die Aufgabe richtet:
 
+- die laufende Arbeit an der Fassung des Konzepts; ihre Übergabe nennt der Wegweiser.
 - die Phase Reflexe und MVP 0 des Produkts, wie sie der Umsetzungsplan führt. Er steht in der Architektur;
   dorthin führt der Wegweiser.
 - dieses Repo.
@@ -54,8 +56,8 @@ Eine KI: die neue Sitzung von Claude Code in diesem Repo.
 - **Wodurch und womit:** Der Eigentümer schickt die erste Nachricht, und der Hook läuft.
 - **Wann:** ab der ersten Nachricht, bei jedem Schritt.
 - **Was:** Die Sitzung bekommt den Link des Wegweisers, das Protokoll belegt es, und sie weiss
-  ohne das frühere Gespräch, was zu tun ist: Probe bestanden, Phase Reflexe fertig gebaut, MVP 0
-  abgeschlossen.
+  ohne das frühere Gespräch, was zu tun ist: Probe bestanden, laufende Arbeit an der Fassung abgeschlossen,
+  Phase Reflexe fertig gebaut, MVP 0 abgeschlossen.
 
 ## Ort von Ergebnis und Spur
 

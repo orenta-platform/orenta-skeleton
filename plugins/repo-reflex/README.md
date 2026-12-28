@@ -25,7 +25,7 @@ Am Ende jeder Antwort im Hauptgespräch (Stop) nennt das Plugin einmal, welche A
 
 ## Prüfungen
 
-Eine Zeile passt, wenn sie alle Zeichenfolgen von `line`, mindestens eine von `any` und keine von `not` enthält; Gross- und Kleinschreibung zählt nicht. Ohne `each` genügt eine passende Zeile. Mit `each` muss jeder dieser Einträge als ganzes Wort in einer passenden Zeile oder in einer Liste direkt darunter stehen; fehlende werden genannt.
+Eine Zeile passt, wenn sie alle Zeichenfolgen von `line`, mindestens eine von `any` und keine von `not` enthält; Gross- und Kleinschreibung zählt nicht. Ohne `each` genügt eine passende Zeile. Mit `each` muss jeder dieser Einträge als ganzes Wort in einer passenden Zeile oder in einer Liste darunter stehen, auch nach Leerzeilen; fehlende werden genannt.
 
 Gilt eine neue Reflexliste, ändern sich nur ihre Version und ihre Einträge in der Datei, nicht das Plugin.
 
@@ -34,7 +34,7 @@ Gilt eine neue Reflexliste, ändern sich nur ihre Version und ihre Einträge in 
 - Es sieht nur, ob die Angaben dastehen, nicht ob sie stimmen; auch eine leere Vorlage der Zeile gilt.
 - Was ein Skript in eine Datei schreibt, sieht es nicht, nur was in der Werkzeugeingabe selbst steht. Dann kann es Angaben als fehlend melden, die in der Datei stehen; darum heisst die Meldung «Prüfe seine Spur».
 - Es prüft jeden Agenten, der Werkzeuge braucht, auch reine Suchagenten.
-- Beim Abgleich zählt die Nennung eines Eintrags. Stehen mehrere Fälle derselben Regel in der Liste, unterscheidet es sie nur, wenn die Einträge in der Datei verschieden heissen.
+- Beim Abgleich zählt die Nennung eines Eintrags, auch wenn die Zeile das Gegenteil sagt. Stehen mehrere Fälle derselben Regel in der Liste, unterscheidet es sie nur, wenn die Einträge in der Datei verschieden heissen.
 - Gibt ein Agent einem anderen einen Auftrag, geht die Meldung trotzdem an das Hauptgespräch.
 - Es sperrt nichts. Nach der Meldung zu einer Antwort arbeitet Claude einmal weiter.
 - Es liest Werkzeugeingaben und die letzte Antwort lokal. Gespeichert werden je Sitzung und Agent nur Zähler, Merkmale und Zeichenfolgen aus der Datei im Repo, dazu Art und Kennung eines Agenten, dem etwas fehlt; keine Inhalte. Gesendet wird nichts davon.

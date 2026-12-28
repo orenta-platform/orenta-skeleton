@@ -173,6 +173,12 @@ class ReflexTest(unittest.TestCase):
         self.run_hook("SubagentStop", last_assistant_message="", **self.AGENT)
         self.assertNotIn("abgegeben", self.run_hook("UserPromptSubmit"))
 
+    def test_written_out_line_ends(self):
+        self.batch({"command": "printf '" + (STEP + "\n" + self.confirmed()).replace("\n", "\\n") + "' > x " + MARKER},
+                   **self.AGENT)
+        self.report("siehe x")
+        self.assertNotIn("abgegeben", self.run_hook("UserPromptSubmit"))
+
     def test_second_report_without_a_new_start(self):
         self.batch({"url": MARKER}, **self.AGENT)
         for _ in range(2):

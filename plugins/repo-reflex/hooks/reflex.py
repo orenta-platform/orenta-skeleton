@@ -174,9 +174,10 @@ def texts(value):
 
 
 def written(payload):
-    """Return the lines of all tool inputs of a batch."""
+    """Return the lines of all tool inputs of a batch; a written-out \\n (printf, JSON in a command) ends one too."""
     calls = payload.get("tool_calls") or []
-    return [line for call in calls for text in texts(call.get("tool_input")) for line in text.splitlines()]
+    return [line for call in calls for text in texts(call.get("tool_input"))
+            for line in text.replace("\\n", "\n").splitlines()]
 
 
 def has_marker(lines, part):

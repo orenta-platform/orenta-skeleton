@@ -1,6 +1,6 @@
 # CLAUDE.md – orenta-skeleton
 
-Zuerst den Wegweiser öffnen; er nennt die Orte aller Dokumente. Sein Link steht in `.claude/concept.json`.
+Zuerst den Wegweiser öffnen; er nennt die Orte aller Dokumente. Sein Link steht in `.claude/reflexes.json`.
 Solange es `docs/uebergabe.md` gibt: diese Übergabe lesen und befolgen.
 
 ## Regeln für die Arbeit hier

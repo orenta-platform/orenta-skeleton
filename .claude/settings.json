@@ -33,23 +33,12 @@
         ]
       }
     ],
-    "PostToolUse": [
+    "PostToolBatch": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/concept_reminder.py\" PostToolUse || true",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "PostToolUseFailure": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/concept_reminder.py\" PostToolUseFailure || true",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/concept_reminder.py\" PostToolBatch || true",
             "timeout": 10
           }
         ]

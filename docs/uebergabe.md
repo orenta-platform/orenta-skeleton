@@ -6,7 +6,7 @@
 
 Nur Orte. Was dort steht, wird dort gelesen und nicht hierher kopiert.
 
-- Wegweiser: Link in `.claude/concept.json`; er nennt die Orte aller Dokumente
+- Wegweiser: Link in `.claude/reflexes.json`; er nennt die Orte aller Dokumente
 
 ## Aufgabe
 
@@ -36,8 +36,10 @@ Begonnen wird erst, wenn der Eigentümer die Sitzung startet.
 
 ## Beziehungen
 
-- `.claude/settings.json` und `.claude/hooks/`: der Hook, der bei jedem Schritt den Wegweiser nennt
-  und seine Aufrufe lokal protokolliert.
+- `.claude/settings.json` und `.claude/hooks/`: der Hook, der zu Beginn und nach jedem Schritt den
+  Wegweiser nennt und seine Aufrufe lokal protokolliert.
+- `.claude/reflexes.json`: Ort des Wegweisers, Text und Ereignisse des Hooks; das Plugin repo-reflex
+  liest dieselbe Datei.
 - `CLAUDE.md`: die Regeln für die Arbeit in diesem Repo.
 - Der Pull Request, der diese Datei löscht, schliesst die Übergabe.
 

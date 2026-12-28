@@ -1,43 +1,64 @@
 # repo-reflex
 
-Das Plugin enthält nur die Technik. Was es sagt, worauf es achtet und welche Liste gilt, steht in einer Datei im Repo.
+Ein Plugin, das Hooks ausführt, die eine Datei im Repo als Text beschreibt. Welche Hooks es gibt, worauf sie achten und was sie sagen, steht nur in dieser Datei. Wer einen Hook ändert oder hinzufügt, ändert die Datei; das Plugin bleibt, wie es ist.
 
 - **Ort der Datei:** `source.json` (Repo, Branch, Pfad). Das Repo muss öffentlich lesbar sein.
-- **Änderungen** im Repo wirken nach höchstens etwa 10 Minuten, ohne neues Plugin: GitHub und das Plugin behalten die Datei je bis zu 5 Minuten. Ist das Repo nicht erreichbar, gilt die letzte gute Kopie.
+- **Änderungen** wirken nach höchstens etwa 10 Minuten: GitHub und das Plugin behalten die Datei je bis zu 5 Minuten. Ist das Repo nicht erreichbar oder die Datei kein gültiges JSON, gilt die letzte gute Kopie.
+- **Fehler** in einem einzelnen Hook nennt das Plugin beim Start und bei der nächsten Nachricht; die übrigen Hooks laufen.
 
-## Hinweis
+## Was die Datei kann, und was nicht
 
-`location` (Link), `text` (mit `{location}`) und `events`: SessionStart, UserPromptSubmit, SubagentStart, PostToolBatch.
+Die Datei ist Text (JSON). Sie wird gelesen und nie als Code ausgeführt. Es gibt kein Feld für Befehle, Skripte, Pfade oder Adressen; ein unbekanntes Feld macht den Hook ungültig. Ein Hook kann nur suchen, sich etwas merken, zählen, etwas sagen oder einen Werkzeugaufruf ablehnen. Erlauben kann er nichts.
 
-## Kontrolle der Antwort (`answer`)
+Beim Installieren warnt Claude trotzdem, das Plugin könne Code ausführen. Das stimmt für jedes Plugin mit Hooks: Ausgeführt wird das feste Skript `hooks/reflex.py` aus dem Plugin, sonst nichts.
 
-Am Ende jeder Antwort im Hauptgespräch (Stop) nennt das Plugin einmal, welche Angaben darin fehlen.
+## Aufbau der Datei
 
-- `marker`: Geprüft wird ab dem Moment, in dem eine dieser Zeichenfolgen in einer Werkzeugeingabe der Sitzung vorkam, danach auch bei anderen Themen. Kommt sieben Tage lang keine davon vor, kann die Prüfung in dieser Sitzung wieder aufhören.
-- `checks`: siehe «Prüfungen».
-- `text`: die Meldung, mit `{missing}` und `{location}`.
+| Teil | Inhalt |
+| --- | --- |
+| Texte | jeder Text auf oberster Ebene, z. B. `location`; in Meldungen als `{location}` verwendbar |
+| `patterns` | Muster: wonach gesucht wird |
+| `hooks` | die Hooks, in der Reihenfolge, in der sie laufen |
 
-## Kontrolle der Agenten (`agent`)
+### Muster
 
-- `during`: Hat ein Agent `after` Runden mit Werkzeugaufrufen lang keine passende Zeile geschrieben, sagt das Plugin es ihm, danach wieder nach ebenso vielen Runden.
-- `handover`: Gibt ein Agent ab, sieht das Plugin in seinem Bericht nach und in dem, was er vorher mit Werkzeugen geschrieben hat. Fehlt etwas, erfährt es das Hauptgespräch mit einem seiner nächsten Hinweise. Der Bericht wird nicht aufgehalten.
-- `marker`: Geprüft wird, wenn er in einer Werkzeugeingabe des Agenten oder des Hauptgesprächs vorkam.
+Ein Muster hat einen `name` (so heisst es in Meldungen) und trifft auf eine Zeile zu, wenn sie alle Texte von `line`, mindestens einen von `any` und keinen von `not` enthält. Gross- und Kleinschreibung zählt nicht. Mit `each` muss jeder dieser Einträge als ganzes Wort in einer solchen Zeile oder in einer Liste darunter stehen.
 
-## Prüfungen
+### Hooks
 
-Eine Zeile passt, wenn sie alle Zeichenfolgen von `line`, mindestens eine von `any` und keine von `not` enthält; Gross- und Kleinschreibung zählt nicht. Ohne `each` genügt eine passende Zeile. Mit `each` muss jeder dieser Einträge als ganzes Wort in einer passenden Zeile oder in einer Liste darunter stehen, auch nach Leerzeilen; fehlende werden genannt.
+| Feld | Bedeutung |
+| --- | --- |
+| `note` | Notiz, ohne Wirkung |
+| `on` | Ereignisse: SessionStart, UserPromptSubmit, SubagentStart, PreToolUse, PostToolUse, PostToolUseFailure, PostToolBatch, Stop, SubagentStop |
+| `who` | nur im Hauptgespräch (`main`) oder nur in Agenten (`agent`) |
+| `tools` | nur bei diesen Werkzeugen |
+| `read` | worin gesucht wird: `input` (Werkzeugeingabe), `answer` (letzte Antwort), `prompt` (Nachricht) |
+| `if_found` | alle diese Muster stehen darin |
+| `if_missing` | mindestens eines fehlt darin und ist auch nicht gemerkt; `{missing}` nennt, was fehlt |
+| `if_kept`, `if_not_kept` | gemerkt oder nicht gemerkt |
+| `if_every` | `{"counter": "x", "n": 6}`: bei jedem sechsten Stand des Zählers; `{count}` nennt ihn |
+| `keep` | gefundene Muster merken |
+| `mark`, `forget` | einen Namen merken, einen Namen vergessen |
+| `count`, `reset` | Zähler erhöhen, Zähler zurücksetzen |
+| `say` | dem sagen, bei dem der Hook läuft; bei Stop und SubagentStop arbeitet er darauf einmal weiter |
+| `tell_main` | aus einem Agenten dem Hauptgespräch sagen, mit einem seiner nächsten Hinweise; `{agent}` nennt den Agenten |
+| `deny` | nur bei PreToolUse: den Aufruf ablehnen, mit diesem Grund |
 
-Gilt eine neue Reflexliste, ändern sich nur ihre Version und ihre Einträge in der Datei, nicht das Plugin.
+Alle Bedingungen eines Hooks müssen zutreffen. Gemerkt und gezählt wird je Agent; was im Hauptgespräch gemerkt ist, sehen auch seine Agenten.
+
+### Beispiel
+
+```json
+{"note": "Nach jedem Commit erinnern", "on": ["PostToolUse"], "tools": ["Bash"], "read": "input", "if_found": ["commit"], "say": "Führe die Journale nach."}
+```
 
 ## Grenzen
 
-- Es sieht nur, ob die Angaben dastehen, nicht ob sie stimmen; auch eine leere Vorlage der Zeile gilt.
-- Was ein Skript in eine Datei schreibt, sieht es nicht, nur was in der Werkzeugeingabe selbst steht. Dann kann es Angaben als fehlend melden, die in der Datei stehen; darum heisst die Meldung «Prüfe seine Spur».
-- Es prüft jeden Agenten, der Werkzeuge braucht, auch reine Suchagenten.
-- Beim Abgleich zählt die Nennung eines Eintrags, auch wenn die Zeile das Gegenteil sagt. Stehen mehrere Fälle derselben Regel in der Liste, unterscheidet es sie nur, wenn die Einträge in der Datei verschieden heissen.
-- Gibt ein Agent einem anderen einen Auftrag, geht die Meldung trotzdem an das Hauptgespräch.
-- Es sperrt nichts. Nach der Meldung zu einer Antwort arbeitet Claude einmal weiter.
-- Es liest Werkzeugeingaben und die letzte Antwort lokal. Gespeichert werden je Sitzung und Agent nur Zähler, Merkmale und Zeichenfolgen aus der Datei im Repo, dazu Art und Kennung eines Agenten, dem etwas fehlt; keine Inhalte. Gesendet wird nichts davon.
-- Die Datei im Repo wird nur gelesen, nie ausgeführt. Wer in den Branch schreiben darf, bestimmt aber, was Claude gesagt bekommt.
+- Neue Fähigkeiten, die oben nicht stehen, brauchen eine neue Version des Plugins.
+- Es sieht nur, ob Angaben dastehen, nicht ob sie stimmen.
+- Was ein Skript in eine Datei schreibt, sieht es nicht, nur was in der Werkzeugeingabe selbst steht.
+- Gibt ein Agent einem anderen einen Auftrag, geht `tell_main` trotzdem an das Hauptgespräch.
+- Es liest Werkzeugeingaben, Nachrichten und Antworten lokal und sendet nichts davon. Gespeichert werden nur Namen, Zähler und Texte aus der Datei, dazu Art und Kennung eines Agenten, für den eine Meldung offen ist.
+- Wer in den Branch schreiben darf, bestimmt, was Claude gesagt bekommt und welche Aufrufe abgelehnt werden, in allen Gesprächen des Kontos.
 - In einer Sitzung im Repo selbst kommt der Hinweis vermutlich doppelt (nicht beobachtet), weil dort auch der Hook aus `.claude/hooks/` läuft.
 - Es braucht `python3` und `curl`.

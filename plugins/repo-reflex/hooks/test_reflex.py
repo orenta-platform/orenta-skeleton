@@ -89,13 +89,19 @@ class ReflexTest(unittest.TestCase):
     def config(self, change):
         data = json.loads(self.served.read_text(encoding="utf-8"))
         change(data)
+        self.serve(data)
+
+    def serve(self, data):
         self.served.write_text(json.dumps(data), encoding="utf-8")
-        return data
+        if (self.root / "data" / "last-try").exists():
+            old = time.time() - 600
+            os.utime(self.root / "data" / "last-try", (old, old))
 
     def confirmed(self):
-        check = json.loads(self.served.read_text(encoding="utf-8"))["agent"]["handover"]["checks"]
-        line = " | ".join(check[1]["line"][:1] + check[1]["line"][2:])
-        return line + " | ausgelöst R80 | trifft nicht zu " + ", ".join(check[2]["each"])
+        patterns = json.loads(self.served.read_text(encoding="utf-8"))["patterns"]
+        line = patterns["bestaetigung"]["line"]
+        return "{} | 3 Schritte | Reflexliste {} | ausgelöst R80 | trifft nicht zu {}".format(
+            line[0], line[2], ", ".join(patterns["reflexliste"]["each"]))
 
     def report(self, message, **agent):
         self.assertEqual("", self.run_hook("PreToolUse", tool_name="SubagentHandback",
@@ -156,7 +162,7 @@ class ReflexTest(unittest.TestCase):
         self.assertIn("fehlt: Schrittzeile.", text)
 
     def test_other_ways_to_write_the_entries(self):
-        entries = json.loads(CONFIG.read_text(encoding="utf-8"))["agent"]["handover"]["checks"][2]["each"]
+        entries = json.loads(CONFIG.read_text(encoding="utf-8"))["patterns"]["reflexliste"]["each"]
         head = STEP + "\n" + self.confirmed().split(" | ausgelöst")[0] + "\n"
         for i, body in enumerate(("Trifft nicht zu: " + ", ".join(entries),
                                   "**Trifft nicht zu**\n\n" + "\n".join("- " + e for e in entries),
@@ -187,17 +193,30 @@ class ReflexTest(unittest.TestCase):
             self.run_hook("SubagentStop", last_assistant_message="", **self.AGENT)
             self.assertNotIn("abgegeben", self.run_hook("UserPromptSubmit"))
 
-    def test_the_list_in_force_is_only_in_the_file(self):
+    def test_nothing_of_the_file_is_in_the_script(self):
+        def words(value):
+            if isinstance(value, str):
+                yield value
+            elif isinstance(value, dict):
+                for item in value.values():
+                    yield from words(item)
+            elif isinstance(value, list):
+                for item in value:
+                    yield from words(item)
         source = SCRIPT.read_text(encoding="utf-8")
-        for check in json.loads(CONFIG.read_text(encoding="utf-8"))["agent"]["handover"]["checks"]:
-            for part in check.get("line", []) + check.get("any", []) + check.get("each", []):
-                if len(part.strip()) > 1:
-                    self.assertNotIn(part, source)
+        data = json.loads(CONFIG.read_text(encoding="utf-8"))
+        data.pop("events")
+        for hook in data["hooks"]:
+            for key in ("on", "who", "read"):
+                hook.pop(key, None)
+        for word in words(data):
+            if len(word.strip()) > 1 and not word.startswith("{"):
+                self.assertNotIn(word, source)
 
+    def test_a_new_list_needs_only_the_file(self):
         def new_list(data):
-            checks = data["agent"]["handover"]["checks"]
-            checks[1]["line"][2] = "28.12.2026-1"
-            checks[2]["each"] = ["Regel ohne Entscheid", "R901"]
+            data["patterns"]["bestaetigung"]["line"][2] = "28.12.2026-1"
+            data["patterns"]["reflexliste"]["each"] = ["Regel ohne Entscheid", "R901"]
         old = STEP + "\n" + self.confirmed()
         self.config(new_list)
         self.batch({"url": MARKER}, **self.AGENT)
@@ -205,6 +224,67 @@ class ReflexTest(unittest.TestCase):
         text = self.run_hook("UserPromptSubmit")
         for part in ("Bestätigung", "Regel ohne Entscheid", "R901"):
             self.assertIn(part, text)
+
+    def raw(self, event, **payload):
+        env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(self.root / "data"),
+                   PATH="{}:{}".format(self.root, os.environ["PATH"]))
+        out = subprocess.run([sys.executable, "-I", str(SCRIPT), event], env=env, text=True, check=True,
+                             input=json.dumps({"session_id": "s", **payload}), capture_output=True).stdout
+        return json.loads(out)["hookSpecificOutput"] if out else {}
+
+    def test_new_hooks_need_only_the_file(self):
+        self.serve({"gruss": "Hallo", "patterns": {"push": {"name": "Push", "line": ["git push", "main"]}}, "hooks": [
+            {"on": ["PostToolUse"], "tools": ["Bash"], "say": "{gruss} nach Bash"},
+            {"on": ["PreToolUse"], "tools": ["Bash"], "read": "input", "if_found": ["push"], "deny": "Nie auf main."},
+            {"on": ["UserPromptSubmit"], "count": ["n"]},
+            {"on": ["UserPromptSubmit"], "if_every": {"counter": "n", "n": 2}, "say": "Nachricht {count}"}]})
+        call = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+        self.assertEqual("[repo-reflex PostToolUse] Hallo nach Bash", self.raw("PostToolUse", **call)["additionalContext"])
+        self.assertEqual({}, self.raw("PostToolUse", tool_name="Read", tool_input={}))
+        self.assertEqual({}, self.raw("PreToolUse", **call))
+        call["tool_input"]["command"] = "git push origin main"
+        denied = self.raw("PreToolUse", **call)
+        self.assertEqual(("deny", "[repo-reflex] Nie auf main."),
+                         (denied["permissionDecision"], denied["permissionDecisionReason"]))
+        self.assertEqual([{}, "Nachricht 2"], [self.raw("UserPromptSubmit"),
+                                               self.raw("UserPromptSubmit")["additionalContext"][-11:]])
+
+    def test_the_file_is_never_executed(self):
+        trap = self.root / "trap"
+        code = "$(touch {0}) `touch {0}` {{__import__}} ; touch {0}".format(trap)
+        self.serve({"x": code, "patterns": {}, "hooks": [
+            {"on": ["UserPromptSubmit"], "say": "{x} " + code},
+            {"on": ["UserPromptSubmit"], "run": "touch {}".format(trap), "say": "nie"},
+            {"on": ["UserPromptSubmit"], "command": code}]})
+        text = self.run_hook("UserPromptSubmit")
+        self.assertIn("$(touch", text)
+        self.assertIn("Nr. 2: unbekanntes Feld run", text)
+        self.assertIn("Nr. 3: unbekanntes Feld command", text)
+        self.assertNotIn("nie", text)
+        self.assertFalse(trap.exists())
+
+    def test_mistakes_in_the_file_are_named_and_the_rest_works(self):
+        good = {"on": ["UserPromptSubmit"], "say": "gut"}
+        bad = [{"on": ["Morgen"], "say": "x"}, {"on": "Stop", "say": "x"}, {"say": "x"}, 5,
+               {"on": ["Stop"], "if_missing": ["fehlt"], "say": "x"}, {"on": ["Stop"], "keep": ["p"]},
+               {"on": ["Stop"], "deny": "x"}, {"on": ["Stop"], "who": "alle"}, {"on": ["Stop"], "read": "datei"},
+               {"on": ["Stop"], "if_every": {"counter": "n", "n": 0}, "say": "x"}, {"on": ["Stop"], "say": 5}]
+        for hook in bad:
+            self.serve({"patterns": {"p": {"name": "P", "line": ["x"]}}, "hooks": [hook, good]})
+            text = self.run_hook("UserPromptSubmit")
+            self.assertIn("] gut", text, hook)
+            self.assertIn("Nicht verstanden in der Datei im Repo: hooks, Nr. 1", text, hook)
+        for pattern in ({}, {"name": "x"}, {"name": "x", "line": []}, {"name": "x", "line": ["a"], "regex": "b"}):
+            self.serve({"patterns": {"p": pattern}, "hooks": [good]})
+            self.assertIn("patterns.p", self.run_hook("UserPromptSubmit"), pattern)
+
+    def test_unusable_file_keeps_the_last_good_copy(self):
+        self.run_hook("UserPromptSubmit")
+        for text in ("kaputt", "[]", "{}", '{"hooks": 5}'):
+            self.served.write_text(text, encoding="utf-8")
+            old = time.time() - 600
+            os.utime(self.root / "data" / "last-try", (old, old))
+            self.assertIn(MARKER, self.run_hook("UserPromptSubmit"))
 
     def test_resumed_agent_starts_a_new_work(self):
         self.batch({"url": MARKER, "text": STEP + "\n" + self.confirmed()}, **self.AGENT)
@@ -227,15 +307,27 @@ class ReflexTest(unittest.TestCase):
         self.assertIn("t a1", text)
         self.assertNotIn("t a2", text)
 
-    def test_agent_silent_without_marker_tools_or_type(self):
+    def test_agent_silent_without_marker_or_type(self):
         self.batch({"command": "ls"}, **self.AGENT)
         self.report("x")
         self.batch({"url": MARKER})
-        self.report("x", agent_id="a2", agent_type="t")
-        self.batch({"command": "ls"}, agent_id="a3")
         self.run_hook("SubagentStop", last_assistant_message="x", agent_id="a3", agent_type="")
         self.run_hook("PreToolUse", tool_name="Bash", tool_input={"message": "x"}, **self.AGENT)
         self.assertNotIn("hat abgegeben", self.run_hook("UserPromptSubmit"))
+
+    def test_tools_side_by_side_lose_nothing(self):
+        self.serve({"patterns": {}, "hooks": [{"on": ["PostToolUse"], "count": ["n"]},
+                                              {"on": ["Stop"], "if_every": {"counter": "n", "n": 1}, "say": "{count}"}]})
+        self.run_hook("UserPromptSubmit")
+        env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(self.root / "data"))
+        running = [subprocess.Popen([sys.executable, "-I", str(SCRIPT), "PostToolUse"], env=env, text=True,
+                                    stdin=subprocess.PIPE) for _ in range(8)]
+        for process in running:
+            process.stdin.write('{"session_id": "s", "tool_name": "Read"}')
+            process.stdin.close()
+        for process in running:
+            process.wait()
+        self.assertEqual("[repo-reflex Stop] 8", self.run_hook("Stop"))
 
     def test_no_content_is_stored(self):
         self.batch({"url": MARKER, "text": SECRET})
@@ -245,18 +337,6 @@ class ReflexTest(unittest.TestCase):
         for path in (self.root / "data").rglob("*"):
             if path.is_file():
                 self.assertNotIn(SECRET, path.read_text(encoding="utf-8"))
-
-    def test_old_file_or_broken_check_keeps_the_reminder(self):
-        data = json.loads(CONFIG.read_text(encoding="utf-8"))
-        for answer in (None, [], {}, {"marker": [], "text": "{missing}", "checks": []},
-                         {"marker": ["x"], "text": "{missing}", "checks": [{"name": "x"}]}):
-            data["answer"] = answer
-            self.served.write_text(json.dumps(data), encoding="utf-8")
-            old = time.time() - 600
-            if (self.root / "data").exists():
-                os.utime(self.root / "data" / "last-try", (old, old))
-            self.assertIn(MARKER, self.batch({"url": MARKER}))
-            self.assertEqual("", self.run_hook("Stop", last_assistant_message="x"))
 
     def test_broken_input(self):
         for stdin in ("", "x", "[1]", '{"tool_calls": 5}', '{"tool_calls": [1]}'):

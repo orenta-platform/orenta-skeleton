@@ -1,28 +1,11 @@
-"""Generic reflex hook. What to say and what to look for comes from a file in a GitHub repository.
+"""Run hooks that a file in a GitHub repository describes as data.
 
-source.json names the repository, ref and path. That file is data and is never executed. This script knows no
-rule and no list, and its only own text says that the file could not be loaded. The file has three parts:
+This script only knows how to look, remember, count and speak. Which hooks there are, what they look for and what
+they say is in the file that source.json names. That file is data: it is parsed as JSON and never executed, and
+nothing in it can start a program, name a path or open an address. See README.md for its fields.
 
-1. Reminder: {"location": "<link>", "text": "... {location} ...", "events": ["<hook event>"]}
-2. Answer check (optional), at the end of an answer of the main conversation (Stop):
-   {"answer": {"marker": ["<string>"], "text": "... {missing} ... {location} ...", "checks": [<check>]}}
-3. Agent check (optional):
-   {"agent": {"marker": ["<string>"],
-              "during": {"after": <batches>, "text": "... {count} ...", <check>},
-              "handover": {"text": "... {agent} ... {missing} ...", "checks": [<check>]}}}
-   "during" tells the agent itself that a line is missing since that many batches of tool calls.
-   "handover" looks at the report and at what the agent wrote with its tools, and tells the main conversation
-   what is missing there, before the report is used.
-
-A check is {"name": "<label>", "line": ["<string>"], "any": ["<string>"], "not": ["<string>"],
-"each": ["<string>"]}. A line matches when it holds all of "line", one of "any" and none of "not"; case does not
-matter. Without "each" one matching line is enough. With "each" every one of these strings must stand, as a whole
-word, in a matching line or in a list directly below it.
-
-Checks run only in a session, or for an agent, where a marker occurred in a tool input. The hook never denies
-anything, and it cannot tell whether what is written is true. Between the calls it keeps, besides the file from
-the repository, only marks, counts and strings that come from that file, never the content of a message or a
-tool call. The exit code is always 0.
+It reads the event from stdin. Between the calls it keeps, per session and per agent, only names, counters and
+strings that come from the file, never the content of a message or a tool call. The exit code is always 0.
 """
 
 import hashlib
@@ -34,16 +17,24 @@ import sys
 import time
 from pathlib import Path
 
-REMINDERS = ("SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolBatch")
-LOCATION = re.compile(r"https://[^\s\"'<>]{1,200}")
+EVENTS = ("SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+          "PostToolBatch", "Stop", "SubagentStop")
+FRESH = ("SessionStart", "UserPromptSubmit")  # these fetch the file again even if the last try just failed
+DELIVER = ("UserPromptSubmit", "PostToolBatch")  # here the main conversation hears what was left for it
+SOURCES = ("input", "answer", "prompt")
+LISTS = ("on", "tools", "if_found", "if_missing", "if_kept", "if_not_kept", "keep", "mark", "forget", "count", "reset")
+TEXTS = ("say", "tell_main", "deny")
+FIELDS = LISTS + TEXTS + ("note", "who", "read", "if_every")
 MAX_AGE = 300
 MAX_TEXT = 2000
 MAX_NAMED = 8
 STATE_DAYS = 7
-REPORT_TOOL = "SubagentHandback"
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("CLAUDE_PLUGIN_DATA") or Path.home() / ".cache" / "repo-reflex")
+STATE = DATA / "state"
 
+
+# --- the file ---------------------------------------------------------------------------------------------------
 
 def source_url():
     source = json.loads((ROOT / "source.json").read_text(encoding="utf-8"))
@@ -57,42 +48,68 @@ def strings(value):
     return isinstance(value, list) and bool(value) and all(isinstance(v, str) and v for v in value)
 
 
-def valid_check(check):
-    keys = [key for key in ("line", "any", "not", "each") if key in check]
-    return isinstance(check["name"], str) and ("line" in keys or "any" in keys) and all(strings(check[k]) for k in keys)
+def pattern_error(pattern):
+    if not isinstance(pattern, dict) or not isinstance(pattern.get("name"), str):
+        return "name fehlt"
+    unknown = set(pattern) - {"name", "line", "any", "not", "each", "note"}
+    if unknown:
+        return "unbekanntes Feld " + ", ".join(sorted(unknown))
+    if not all(strings(pattern[key]) for key in ("line", "any", "not", "each") if key in pattern):
+        return "line, any, not und each sind Listen von Texten"
+    return "" if "line" in pattern or "any" in pattern else "line oder any fehlt"
 
 
-def valid_part(part, name):
-    """Return the optional part "answer" or "agent" if all of it is usable, else None."""
-    try:
-        if name == "answer":
-            groups = [part]
-        else:
-            during = part["during"]
-            if not (valid_check(during) and type(during["after"]) is int and during["after"] > 0
-                    and "{count}" in during["text"]):
-                return None
-            groups = [part["handover"]]
-        good = strings(part["marker"]) and all(
-            "{missing}" in group["text"] and group["checks"] and all(valid_check(c) for c in group["checks"])
-            for group in groups)
-        return part if good else None
-    except (TypeError, KeyError):
-        return None
+def hook_error(hook, patterns):
+    if not isinstance(hook, dict):
+        return "kein Objekt"
+    unknown = set(hook) - set(FIELDS)
+    if unknown:
+        return "unbekanntes Feld " + ", ".join(sorted(unknown))
+    if not all(strings(hook[key]) for key in LISTS if key in hook):
+        return ", ".join(key for key in LISTS if key in hook and not strings(hook[key])) + ": Liste von Texten erwartet"
+    if not all(isinstance(hook[key], str) and hook[key] for key in TEXTS if key in hook):
+        return "say, tell_main und deny sind Texte"
+    wrong = set(hook.get("on", ["?"])) - set(EVENTS)
+    if wrong:
+        return "on: unbekanntes Ereignis " + ", ".join(sorted(wrong))
+    if hook.get("who", "main") not in ("main", "agent"):
+        return "who ist main oder agent"
+    if "read" in hook and hook["read"] not in SOURCES:
+        return "read ist " + ", ".join(SOURCES)
+    named = [name for key in ("if_found", "if_missing", "keep") for name in hook.get(key, [])]
+    if set(named) - set(patterns):
+        return "unbekanntes Muster " + ", ".join(sorted(set(named) - set(patterns)))
+    if ("if_found" in hook or "keep" in hook) and "read" not in hook:
+        return "if_found und keep brauchen read"
+    every = hook.get("if_every")
+    if every is not None and not (isinstance(every, dict) and set(every) == {"counter", "n"} and type(every["n"]) is int
+                                  and every["n"] > 0 and isinstance(every["counter"], str)):
+        return "if_every braucht counter und n"
+    if "deny" in hook and hook["on"] != ["PreToolUse"]:
+        return "deny geht nur bei PreToolUse"
+    return ""
 
 
 def parse(raw):
-    """Return the usable parts of the file; raise if the reminder is broken, drop a broken check."""
+    """Return texts, patterns, usable hooks and what could not be understood. Raise if it is no such file."""
     data = json.loads(raw)
-    if not LOCATION.fullmatch(data["location"]) or "{location}" not in data["text"]:
-        raise ValueError("location or text")
-    result = {"location": data["location"], "text": data["text"],
-              "events": [event for event in REMINDERS if event in data["events"]]}
-    for name in ("answer", "agent"):
-        part = valid_part(data.get(name), name)
-        if part:
-            result[name] = part
-    return result
+    if not isinstance(data["hooks"], list) or not isinstance(data.get("patterns", {}), dict):
+        raise ValueError("hooks or patterns")
+    errors, patterns, hooks = [], {}, []
+    for name, pattern in data.get("patterns", {}).items():
+        error = pattern_error(pattern)
+        if error:
+            errors.append("patterns.{}: {}".format(name, error))
+        else:
+            patterns[name] = pattern
+    for number, hook in enumerate(data["hooks"], 1):
+        error = hook_error(hook, patterns)
+        if error:
+            errors.append("hooks, Nr. {}: {}".format(number, error))
+        else:
+            hooks.append(hook)
+    texts = {key: value for key, value in data.items() if isinstance(value, str)}
+    return {"texts": texts, "patterns": patterns, "hooks": hooks, "errors": errors}
 
 
 def write(path, content):
@@ -106,19 +123,19 @@ def write(path, content):
 
 
 def load(url, event):
-    """Return the parsed file, or None if there is neither a reply nor a stored copy."""
-    copy, tried = DATA / "reflexes.json", DATA / "last-try"
+    """Return the parsed file, or None if there is neither a usable reply nor a stored copy."""
+    copy, tried = DATA / "file.json", DATA / "last-try"
     stored = None
     try:
         saved = json.loads(copy.read_text(encoding="utf-8"))
-        stored = parse(json.dumps(saved["data"])) if saved["url"] == url else None
+        stored = parse(saved["raw"]) if saved["url"] == url else None
     except Exception:
         pass
     try:
         recent = 0 <= time.time() - tried.stat().st_mtime < MAX_AGE
     except OSError:
         recent = False
-    if recent and (stored is not None or event not in ("SessionStart", "UserPromptSubmit")):
+    if recent and (stored is not None or event not in FRESH):
         return stored
     try:
         DATA.mkdir(parents=True, exist_ok=True)
@@ -126,79 +143,54 @@ def load(url, event):
     except OSError:
         pass
     try:
-        reply = subprocess.run(["curl", "-fsS", "--proto", "=https", "--max-time", "4",
-                                "--max-filesize", "20000", url],
-                               capture_output=True, timeout=6, check=True).stdout
-        data = parse(reply)
+        raw = subprocess.run(["curl", "-fsS", "--proto", "=https", "--max-time", "4", "--max-filesize", "100000", url],
+                             capture_output=True, timeout=6, check=True).stdout.decode("utf-8")
+        data = parse(raw)
     except Exception:
         return stored
-    write(copy, {"url": url, "data": data})
+    write(copy, {"url": url, "raw": raw})
     return data
 
 
-def digest(*parts):
-    return hashlib.sha256("\n".join(str(part) for part in parts).encode()).hexdigest()[:32]
+# --- looking ----------------------------------------------------------------------------------------------------
 
-
-def marker_file(payload):
-    return DATA / "state" / digest(payload.get("session_id"))
-
-
-def agent_file(payload):
-    return DATA / "state" / (digest(payload.get("session_id"), payload.get("agent_id")) + ".agent")
-
-
-def notice_file(payload, own="*"):
-    return "{}.{}.notice".format(digest(payload.get("session_id")), own)
-
-
-def drop_old_states():
-    try:
-        for path in (DATA / "state").iterdir():
-            if time.time() - path.stat().st_mtime > STATE_DAYS * 86400:
-                path.unlink()
-    except OSError:
-        pass
-
-
-def texts(value):
+def leaves(value):
     """Yield every string inside a tool input."""
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
         for item in value.values():
-            yield from texts(item)
+            yield from leaves(item)
     elif isinstance(value, list):
         for item in value:
-            yield from texts(item)
+            yield from leaves(item)
 
 
-def written(payload):
-    """Return the lines of all tool inputs of a batch; a written-out \\n (printf, JSON in a command) ends one too."""
-    calls = payload.get("tool_calls") or []
-    return [line for call in calls for text in texts(call.get("tool_input"))
-            for line in text.replace("\\n", "\n").splitlines()]
+def tool_calls(payload):
+    calls = payload.get("tool_calls") if "tool_calls" in payload else [payload] if payload.get("tool_name") else []
+    return [call for call in calls if isinstance(call, dict)] if isinstance(calls, list) else []
 
 
-def has_marker(lines, part):
-    return any(marker in line for line in lines for marker in part["marker"])
+def read(source, payload, tools):
+    """Return the lines a hook looks at. A written-out line end in a tool input (printf, JSON) ends a line too."""
+    if source == "input":
+        calls = [call for call in tool_calls(payload) if not tools or call.get("tool_name") in tools]
+        return [line for call in calls for text in leaves(call.get("tool_input"))
+                for line in text.replace("\\n", "\n").splitlines()]
+    text = payload.get({"answer": "last_assistant_message", "prompt": "prompt"}.get(source))
+    return text.splitlines() if isinstance(text, str) else []
 
 
-def touch(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.touch()
-
-
-def matching(check, lines):
-    """Return the matching lines; for "each" also the items of a list directly below one."""
+def matching(pattern, lines):
+    """Return the matching lines; with "each" also the items of a list below one."""
     result, listing = [], False
     for line in lines:
         low = line.casefold()
-        if (all(part.casefold() in low for part in check.get("line", []))
-                and ("any" not in check or any(part.casefold() in low for part in check["any"]))
-                and not any(part.casefold() in low for part in check.get("not", []))):
+        if (all(part.casefold() in low for part in pattern.get("line", []))
+                and ("any" not in pattern or any(part.casefold() in low for part in pattern["any"]))
+                and not any(part.casefold() in low for part in pattern.get("not", []))):
             result.append(line)
-            listing = "each" in check
+            listing = "each" in pattern
         elif listing and re.match(r"\s*([-*•]|\d+[.)])\s", line):
             result.append(line)
         elif line.strip():
@@ -206,102 +198,168 @@ def matching(check, lines):
     return result
 
 
-def found(checks, lines):
-    """Return what the checks find: their names, or those of their "each" strings that are there."""
-    result = set()
-    for check in checks:
-        hits = matching(check, lines)
-        if "each" not in check:
-            result |= {check["name"]} if hits else set()
-        else:
-            result |= {each for each in check["each"]
-                       if any(re.search(r"(?<!\w){}(?!\w)".format(re.escape(each)), line) for line in hits)}
-    return result
+def found(name, pattern, lines):
+    """Return what is there: the name of the pattern, or "name/entry" for each entry of "each"."""
+    hits = matching(pattern, lines)
+    if "each" not in pattern:
+        return {name} if hits else set()
+    return {"{}/{}".format(name, each) for each in pattern["each"]
+            if any(re.search(r"(?<!\w){}(?!\w)".format(re.escape(each)), line) for line in hits)}
 
 
-def missing(checks, have):
+def missing(names, patterns, have):
+    """Return, in words, what of these patterns is not in "have"."""
     result = []
-    for check in checks:
-        if "each" not in check:
-            result += [] if check["name"] in have else [check["name"]]
+    for name in names:
+        pattern = patterns.get(name)
+        if not pattern:
             continue
-        absent = [each for each in check["each"] if each not in have]
+        if "each" not in pattern:
+            result += [] if name in have else [pattern["name"]]
+            continue
+        absent = [each for each in pattern["each"] if "{}/{}".format(name, each) not in have]
         if absent:
             more = len(absent) - MAX_NAMED
-            result.append("{} {}{}".format(check["name"], ", ".join(absent[:MAX_NAMED]),
+            result.append("{} {}{}".format(pattern["name"], ", ".join(absent[:MAX_NAMED]),
                                            ", … (+{})".format(more) if more > 0 else ""))
     return result
 
 
-def missing_in_answer(payload, answer):
-    if payload.get("stop_hook_active") or not marker_file(payload).exists():
-        return []
-    lines = (payload.get("last_assistant_message") or "").splitlines()
-    return missing(answer["checks"], found(answer["checks"], lines))
+# --- remembering ------------------------------------------------------------------------------------------------
+
+def digest(*parts):
+    return hashlib.sha256("\n".join(str(part) for part in parts).encode()).hexdigest()[:32]
 
 
-def read_agent(payload):
+class Memory:
+    """What is kept for one actor: the main conversation of a session, or one of its agents."""
+
+    def __init__(self, session, agent=None):
+        self.path = STATE / (digest(session, agent) + ".json" if agent else digest(session) + ".json")
+        try:
+            saved = json.loads(self.path.read_text(encoding="utf-8"))
+            self.kept, self.counters = set(saved["kept"]), dict(saved["counters"])
+        except Exception:
+            self.kept, self.counters = set(), {}
+        self.before = self.content()
+
+    def content(self):
+        return {"kept": sorted(self.kept), "counters": self.counters.copy()}
+
+    def forget(self, name):
+        self.kept = {kept for kept in self.kept if kept != name and not kept.startswith(name + "/")}
+
+    def save(self):
+        if self.content() != self.before:
+            write(self.path, self.content())
+
+
+def drop_old_states():
     try:
-        state = json.loads(agent_file(payload).read_text(encoding="utf-8"))
-        return {"marker": bool(state["marker"]), "batches": int(state["batches"]), "since": int(state["since"]),
-                "found": list(state["found"]), "reported": bool(state["reported"])}
-    except Exception:
-        return {"marker": False, "batches": 0, "since": 0, "found": [], "reported": False}
+        for path in STATE.iterdir():
+            if time.time() - path.stat().st_mtime > STATE_DAYS * 86400:
+                path.unlink()
+    except OSError:
+        pass
 
 
-def follow_agent(event, payload, agent):
-    """Keep track of an agent at work; return what to tell it, or an empty string."""
-    state = read_agent(payload)
-    if event == "SubagentStart":  # also when it is resumed: a new work
-        write(agent_file(payload), {"marker": state["marker"], "batches": 0, "since": 0, "found": [],
-                                    "reported": False})
-        return ""
-    lines = written(payload)
-    during = agent["during"]
-    state["marker"] = state["marker"] or has_marker(lines, agent)
-    state["batches"] += 1
-    state["since"] = 0 if found([during], lines) else state["since"] + 1
-    state["found"] = sorted(set(state["found"]) | found(agent["handover"]["checks"], lines))
-    write(agent_file(payload), state)
-    if state["reported"]:  # what was written together with the report comes to light only now
-        leave_notice(payload, agent, state, new=False)
-    if (state["marker"] or marker_file(payload).exists()) and state["since"] and not state["since"] % during["after"]:
-        return during["text"].replace("{count}", str(state["since"]))
-    return ""
+class Lock:
+    """Let hooks of tool calls that run side by side take turns; where that is not possible, go on without."""
+
+    def __enter__(self):
+        self.file = None
+        try:
+            import fcntl
+            STATE.mkdir(parents=True, exist_ok=True)
+            self.file = open(DATA / "lock", "w")
+            for _ in range(40):
+                try:
+                    fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+        except Exception:
+            pass
+
+    def __exit__(self, *_):
+        if self.file:
+            self.file.close()
 
 
-def leave_notice(payload, agent, state, new):
-    """Write the notice for the main conversation, or correct one that it has not read yet."""
-    path = DATA / "state" / notice_file(payload, digest(payload.get("agent_id")))
-    absent = missing(agent["handover"]["checks"], state["found"])
-    if absent and (new or path.exists()):
-        write(path, {"agent": "{} {}".format(payload.get("agent_type"), payload.get("agent_id")), "missing": absent})
-    elif not absent and path.exists():
-        path.unlink()
+# --- running the hooks ------------------------------------------------------------------------------------------
+
+def fill(text, values, texts):
+    """Put values into a text; a text of the file may itself hold the name of another one."""
+    for _ in range(2):
+        text = re.sub(r"\{(\w+)\}", lambda m: str(values.get(m[1], texts.get(m[1], m[0]))), text)
+    return text
 
 
-def check_report(payload, agent, report, last):
-    """Look at a report together with the work before it; "last" is the closing text when the agent stops."""
-    state = read_agent(payload)
-    if not state["batches"] or not (state["marker"] or marker_file(payload).exists()):
-        return
-    new = not (last and state["reported"])
-    state["found"] = sorted(set(state["found"]) | found(agent["handover"]["checks"], report.splitlines()))
-    state["reported"] = True
-    write(agent_file(payload), state)
-    leave_notice(payload, agent, state, new)
+def run(event, payload, data):
+    """Run the hooks for this event in the order of the file. Return what to say and why to deny."""
+    session, agent = payload.get("session_id"), payload.get("agent_id")
+    own = Memory(session, agent)
+    shared = Memory(session) if agent else own
+    said, denied = [], ""
+    for number, hook in enumerate(data["hooks"]):
+        tools = hook.get("tools")
+        if (event not in hook["on"] or hook.get("who") not in (None, "agent" if agent else "main")
+                or tools and not any(call.get("tool_name") in tools for call in tool_calls(payload))):
+            continue
+        lines = read(hook.get("read"), payload, tools)
+        seen = {name: found(name, data["patterns"][name], lines)
+                for key in ("if_found", "if_missing", "keep") for name in hook.get(key, [])}
+        values = {"agent": "{} {}".format(payload.get("agent_type"), agent)}
+        if not all(seen[name] for name in hook.get("if_found", [])):
+            continue
+        if not all(name in own.kept or name in shared.kept for name in hook.get("if_kept", [])):
+            continue
+        if any(name in own.kept or name in shared.kept for name in hook.get("if_not_kept", [])):
+            continue
+        if "if_missing" in hook:
+            absent = missing(hook["if_missing"], data["patterns"], own.kept.union(*seen.values()))
+            if not absent:
+                continue
+            values["missing"] = "; ".join(absent)
+        if "if_every" in hook:
+            values["count"] = own.counters.get(hook["if_every"]["counter"], 0)
+            if not values["count"] or values["count"] % hook["if_every"]["n"]:
+                continue
+        for name in hook.get("keep", []):
+            own.kept |= seen[name]
+        own.kept |= set(hook.get("mark", []))
+        for name in hook.get("forget", []):
+            own.forget(name)
+        for name in hook.get("count", []):
+            own.counters[name] = own.counters.get(name, 0) + 1
+        for name in hook.get("reset", []):
+            own.counters.pop(name, None)
+        if "say" in hook:
+            said.append(fill(hook["say"], values, data["texts"]))
+        if "tell_main" in hook and agent:
+            write(STATE / "{}.{}.{}.notice".format(digest(session), digest(agent), number),
+                  {"text": hook["tell_main"], "values": values, "agent": agent, "missing": hook.get("if_missing")})
+        denied = denied or fill(hook.get("deny", ""), values, data["texts"])
+    own.save()
+    return said, denied
 
 
-def take_notices(payload, agent, room):
-    """Return the notices left by agents of this session, as many as fit, and remove those."""
+def take_notices(session, data, room):
+    """Return what agents left for the main conversation, as much as fits; the rest comes next time."""
     result = []
-    for path in sorted((DATA / "state").glob(notice_file(payload)), key=lambda path: path.stat().st_mtime):
+    for path in sorted(STATE.glob(digest(session) + ".*.notice"), key=lambda path: path.stat().st_mtime):
         try:
             notice = json.loads(path.read_text(encoding="utf-8"))
-            text = agent["handover"]["text"].replace("{agent}", notice["agent"]) \
-                .replace("{missing}", "; ".join(notice["missing"]))
+            values = notice["values"]
+            if notice["missing"]:  # what the agent wrote together with its report was not yet known then
+                absent = missing(notice["missing"], data["patterns"], Memory(session, notice["agent"]).kept)
+                if not absent:
+                    path.unlink()
+                    continue
+                values["missing"] = "; ".join(absent)
+            text = fill(notice["text"], values, data["texts"])
             if result and len(text) + 1 > room:
-                break  # the others come with the next reminder
+                break
             path.unlink()
             result.append(text)
             room -= len(text) + 1
@@ -310,15 +368,19 @@ def take_notices(payload, agent, room):
     return result
 
 
-def say(event, text):
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": event,
-        "additionalContext": "[repo-reflex {}] {}".format(event, text[:MAX_TEXT])}}))
+def answer(event, text, denied=""):
+    output = {"hookEventName": event}
+    if text:
+        output["additionalContext"] = "[repo-reflex {}] {}".format(event, text[:MAX_TEXT])
+    if denied:
+        output.update(permissionDecision="deny", permissionDecisionReason="[repo-reflex] " + denied[:MAX_TEXT])
+    if text or denied:
+        print(json.dumps({"hookSpecificOutput": output}))
 
 
 def main():
     event = sys.argv[1] if len(sys.argv) > 1 else ""
-    if event not in REMINDERS + ("Stop", "SubagentStop", "PreToolUse"):
+    if event not in EVENTS:
         return
     try:
         payload = json.loads(sys.stdin.read())
@@ -326,56 +388,32 @@ def main():
         payload = {}
     if not isinstance(payload, dict):
         payload = {}
+    if event == "SubagentStop" and not payload.get("agent_type"):
+        return  # an internal agent of Claude Code
     data = load(source_url(), event)
     if data is None:
-        if event in ("SessionStart", "UserPromptSubmit"):
-            say(event, "Die Hinweise aus dem Repo konnten nicht geladen werden (Ort: source.json im Plugin).")
+        if event in FRESH:
+            answer(event, "Die Hooks aus dem Repo konnten nicht geladen werden (Ort: source.json im Plugin).")
         return
-    answer, agent = data.get("answer"), data.get("agent")
-    if event == "Stop":
-        absent = missing_in_answer(payload, answer) if answer else []
-        if absent:
-            say(event, answer["text"].replace("{missing}", ", ".join(absent))
-                .replace("{location}", data["location"]))
+    listens = event in DELIVER and not payload.get("agent_id")
+    if not listens and event != "SessionStart" and not any(event in hook["on"] for hook in data["hooks"]):
         return
-    if event == "PreToolUse":  # only looks at the report; says nothing and decides nothing
-        report = (payload.get("tool_input") or {}).get("message")
-        if agent and payload.get("tool_name") == REPORT_TOOL and payload.get("agent_id") and isinstance(report, str):
-            check_report(payload, agent, report, last=False)
-        return
-    if event == "SubagentStop":  # an empty type is an internal agent of Claude Code
-        if agent and payload.get("agent_id") and payload.get("agent_type"):
-            check_report(payload, agent, payload.get("last_assistant_message") or "", last=True)
-        return
-    parts = [data["text"].replace("{location}", data["location"])] if event in data["events"] else []
-    try:
-        parts += extra(event, payload, answer, agent, MAX_TEXT - len("".join(parts)) - 1)
-    except Exception:  # the reminder matters more than the checks
-        pass
-    if parts:
-        say(event, " ".join(parts))
-
-
-def extra(event, payload, answer, agent, room):
-    """Update the marks and return what has to be said besides the reminder."""
-    if event == "SessionStart":
-        drop_old_states()
-        return []
-    if event == "PostToolBatch":
-        lines = written(payload)
-        if any(has_marker(lines, part) for part in (answer, agent) if part) and not payload.get("agent_id"):
-            touch(marker_file(payload))
-    if not agent:
-        return []
-    if payload.get("agent_id"):
-        told = follow_agent(event, payload, agent) if event in ("SubagentStart", "PostToolBatch") else ""
-        return [told] if told else []
-    return take_notices(payload, agent, room) if event in ("UserPromptSubmit", "PostToolBatch") else []
+    with Lock():
+        if event == "SessionStart":
+            drop_old_states()
+        said, denied = run(event, payload, data)
+        if event in FRESH and data["errors"]:
+            said.append("Nicht verstanden in der Datei im Repo: {}.".format("; ".join(data["errors"][:5])))
+        if listens:
+            said += take_notices(payload.get("session_id"), data, MAX_TEXT - len(" ".join(said)) - 1)
+    if payload.get("stop_hook_active"):
+        said = []  # it was said already; never keep Claude going a second time
+    answer(event, " ".join(said), denied)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except Exception:  # a reflex must never block or fail the session
+    except Exception:  # a hook must never block or fail the session by mistake
         pass
     sys.exit(0)

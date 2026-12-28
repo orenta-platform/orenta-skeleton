@@ -224,6 +224,12 @@ def found(name, pattern, lines):
             if any(re.search(r"(?<!\w){}(?!\w)".format(re.escape(each)), line) for line in hits)}
 
 
+def complete(name, patterns, have):
+    """Tell whether a name is there; a pattern with "each" is there when all its entries are."""
+    each = patterns.get(name, {}).get("each")
+    return name in have or bool(each) and all("{}/{}".format(name, entry) in have for entry in each)
+
+
 def missing(names, patterns, have):
     """Return, in words, what of these patterns is not in "have"."""
     result = []
@@ -327,11 +333,13 @@ def run(event, payload, data):
         seen = {name: found(name, data["patterns"][name], lines)
                 for key in ("if_found", "if_missing", "keep") for name in hook.get(key, [])}
         values = {"agent": "{} {}".format(payload.get("agent_type"), agent)}
-        if not all(seen[name] for name in hook.get("if_found", [])):
+        if not all(complete(name, data["patterns"], seen[name]) for name in hook.get("if_found", [])):
             continue
-        if not all(name in own.kept or name in shared.kept for name in hook.get("if_kept", [])):
+        kept = [name for name in hook.get("if_kept", []) + hook.get("if_not_kept", [])
+                if complete(name, data["patterns"], own.kept) or complete(name, data["patterns"], shared.kept)]
+        if not all(name in kept for name in hook.get("if_kept", [])):
             continue
-        if any(name in own.kept or name in shared.kept for name in hook.get("if_not_kept", [])):
+        if any(name in kept for name in hook.get("if_not_kept", [])):
             continue
         if "if_missing" in hook:
             absent = missing(hook["if_missing"], data["patterns"], own.kept.union(*seen.values()))
@@ -346,7 +354,7 @@ def run(event, payload, data):
             own.kept |= seen[name]
         own.kept |= set(hook.get("mark", []))
         if "forget" in hook and agent:
-            settle_notices(session, agent, own, data)
+            settle_notices(session, agent, own, data, hook["forget"])
         for name in hook.get("forget", []):
             own.forget(name)
         for name in hook.get("count", []):
@@ -363,12 +371,12 @@ def run(event, payload, data):
     return said, denied
 
 
-def settle_notices(session, agent, own, data):
-    """Fix what is still to be said about the work so far, before the agent forgets it."""
+def settle_notices(session, agent, own, data, names):
+    """Fix what is still to be said about these patterns, before the agent forgets them."""
     for path in STATE.glob("{}.{}.*.notice".format(digest(session), digest(agent))):
         try:
             notice = json.loads(path.read_text(encoding="utf-8"))
-            if not notice["missing"]:
+            if not set(notice["missing"] or []) & set(names):
                 continue
             absent = missing(notice["missing"], data["patterns"], own.kept)
             if absent:

@@ -4,7 +4,7 @@ Ein Plugin, das Hooks ausführt, die eine Datei im Repo als Text beschreibt. Wel
 
 - **Ort der Datei:** `source.json` (Repo, Branch, Pfad). Das Repo muss öffentlich lesbar sein.
 - **Änderungen** wirken nach höchstens etwa 10 Minuten: GitHub und das Plugin behalten die Datei je bis zu 5 Minuten. Ist das Repo nicht erreichbar oder die Datei kein gültiges JSON, gilt die letzte gute Kopie.
-- **Fehler** in einem einzelnen Hook nennt das Plugin beim Start und bei jeder Nachricht, bis die Datei stimmt, höchstens fünf auf einmal; die übrigen Hooks laufen. Es nennt auch Namen, die ein Hook abfragt, aber keiner merkt oder zählt.
+- **Fehler** in einem einzelnen Hook nennt das Plugin beim Start und bei jeder Nachricht, bis die Datei stimmt, höchstens fünf auf einmal; die übrigen Hooks laufen. Stimmt die Datei sonst, nennt es auch Namen, die ein Hook abfragt, aber keiner merkt oder zählt.
 
 ## Was die Datei kann, und was nicht
 
@@ -34,9 +34,9 @@ Ein Muster hat einen `name` (so heisst es in Meldungen) und trifft auf eine Zeil
 | `who` | nur im Hauptgespräch (`main`) oder nur in Agenten (`agent`) |
 | `tools` | nur bei diesen Werkzeugen |
 | `read` | worin gesucht wird: `input` (Werkzeugeingabe), `answer` (letzte Antwort), `prompt` (Nachricht) |
-| `if_found` | alle diese Muster stehen darin |
+| `if_found` | alle diese Muster stehen darin, bei `each` mit allen Einträgen |
 | `if_missing` | mindestens eines fehlt darin und ist auch nicht gemerkt; `{missing}` nennt, was fehlt |
-| `if_kept`, `if_not_kept` | gemerkt oder nicht gemerkt |
+| `if_kept`, `if_not_kept` | gemerkt oder nicht gemerkt; ein Muster mit `each` gilt erst als gemerkt, wenn alle Einträge gemerkt sind |
 | `if_every` | `{"counter": "x", "n": 6}`: bei jedem sechsten Stand des Zählers; `{count}` nennt ihn |
 | `keep` | gefundene Muster merken |
 | `mark`, `forget` | einen Namen merken, einen Namen vergessen |

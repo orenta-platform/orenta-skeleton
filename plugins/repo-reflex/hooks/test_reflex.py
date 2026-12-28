@@ -342,6 +342,32 @@ class ReflexTest(unittest.TestCase):
         self.run_hook("UserPromptSubmit", prompt="a XYZ")
         self.assertIn("gesehen", self.batch({"command": "ls"}, **self.AGENT))
 
+    def test_pattern_with_each_counts_when_all_entries_are_there(self):
+        self.serve({"patterns": {"p": {"name": "P", "any": ["liste"], "each": ["A1", "A2"]}}, "hooks": [
+            {"on": ["UserPromptSubmit"], "read": "prompt", "if_found": ["p"], "say": "gefunden"},
+            {"on": ["UserPromptSubmit"], "read": "prompt", "keep": ["p"]},
+            {"on": ["UserPromptSubmit"], "if_kept": ["p"], "say": "gemerkt"},
+            {"on": ["UserPromptSubmit"], "if_not_kept": ["p"], "say": "offen"}]})
+        for prompt, expected in (("liste A1", "offen"), ("liste A2", "gemerkt"), ("liste A1, A2", "gefunden gemerkt")):
+            self.assertEqual("[repo-reflex UserPromptSubmit] " + expected,
+                             self.run_hook("UserPromptSubmit", prompt=prompt))
+
+    def test_forgetting_something_else_leaves_a_notice_open(self):
+        self.serve({"patterns": {"p": {"name": "P", "line": ["xyz"]}}, "hooks": [
+            {"on": ["SubagentStop"], "who": "agent", "if_missing": ["p"], "tell_main": "fehlt {missing}"},
+            {"on": ["PostToolBatch"], "who": "agent", "read": "input", "keep": ["p"], "mark": ["q"]},
+            {"on": ["SubagentStart"], "who": "agent", "forget": ["q"]}]})
+        self.run_hook("SubagentStop", last_assistant_message="x", **self.AGENT)
+        self.run_hook("SubagentStart", **self.AGENT)
+        self.batch({"command": "xyz"}, **self.AGENT)
+        self.assertEqual("", self.run_hook("UserPromptSubmit"))
+
+    def test_internal_agent_is_never_reported(self):
+        internal = {"agent_id": "a3", "agent_type": ""}
+        self.batch({"url": MARKER}, **internal)
+        self.run_hook("SubagentStop", last_assistant_message="x", **internal)
+        self.assertNotIn("hat abgegeben", self.run_hook("UserPromptSubmit"))
+
     def test_slips_of_the_pen_are_named(self):
         for data in ({"hooks": [{"on": ["Stop"], "if_kept": ["tipp"], "say": "x"}]},
                      {"hooks": [{"on": ["Stop"], "if_every": {"counter": "tipp", "n": 1}, "say": "x"}]},

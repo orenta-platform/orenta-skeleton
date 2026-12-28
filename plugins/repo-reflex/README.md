@@ -3,7 +3,7 @@
 Das Plugin enthält nur die Technik. Was es sagt und worauf es achtet, steht in einer Datei im Repo.
 
 - **Ort der Datei:** `source.json` (Repo, Branch, Pfad). Das Repo muss öffentlich lesbar sein.
-- **Änderungen** im Repo wirken nach höchstens etwa 5 Minuten, ohne neues Plugin. Ist das Repo nicht erreichbar, gilt die letzte gute Kopie.
+- **Änderungen** im Repo wirken nach höchstens etwa 10 Minuten, ohne neues Plugin: GitHub und das Plugin behalten die Datei je bis zu 5 Minuten. Ist das Repo nicht erreichbar, gilt die letzte gute Kopie.
 
 ## Hinweis
 

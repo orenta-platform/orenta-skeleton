@@ -113,7 +113,7 @@ class ReflexTest(unittest.TestCase):
         self.report("fertig")
         self.run_hook("SubagentStop", last_assistant_message="", **self.AGENT)
         text = self.run_hook("UserPromptSubmit")
-        for part in ("general-purpose a1", "Schrittzeile", "Bestätigung", "R33", "weitere"):
+        for part in ("general-purpose a1", "Schrittzeile", "Bestätigung", "R33", "(+15)"):
             self.assertIn(part, text)
         self.assertNotIn("a1", self.run_hook("UserPromptSubmit"))
 
@@ -139,6 +139,47 @@ class ReflexTest(unittest.TestCase):
         self.assertIn("R119.", text)
         self.assertNotIn("R33", text)
         self.assertNotIn("Bestätigung", text)
+
+    def test_many_reports_at_once_are_all_told(self):
+        for i in range(8):
+            self.batch({"url": MARKER}, agent_id="b%d" % i, agent_type="t")
+            self.report("x", agent_id="b%d" % i, agent_type="t")
+        told = [self.run_hook("UserPromptSubmit") for _ in range(4)]
+        for i in range(8):
+            self.assertEqual(1, sum(text.count("Agent t b%d hat" % i) for text in told))
+        self.assertTrue(all(text.endswith(".") for text in told))
+
+    def test_confirmation_is_no_step_line(self):
+        self.batch({"url": MARKER}, **self.AGENT)
+        self.report("Anwendung bestätigt | 3 Schritte | Befunde gegen mich: 0\n" + self.confirmed())
+        text = self.run_hook("UserPromptSubmit")
+        self.assertIn("fehlt: Schrittzeile.", text)
+
+    def test_other_ways_to_write_the_entries(self):
+        entries = json.loads(CONFIG.read_text(encoding="utf-8"))["agent"]["handover"]["checks"][2]["each"]
+        head = STEP + "\n" + self.confirmed().split(" | ausgelöst")[0] + "\n"
+        for i, body in enumerate(("Trifft nicht zu: " + ", ".join(entries),
+                                  "**Trifft nicht zu**\n\n" + "\n".join("- " + e for e in entries),
+                                  "\n".join("| {} | trifft nicht zu |".format(e) for e in entries))):
+            agent = {"agent_id": "c%d" % i, "agent_type": "t"}
+            self.batch({"url": MARKER}, **agent)
+            self.report(head + body, **agent)
+            self.assertNotIn("abgegeben", self.run_hook("UserPromptSubmit"), body[:30])
+
+    def test_file_written_together_with_the_report(self):
+        self.batch({"url": MARKER}, **self.AGENT)
+        self.report("siehe Datei")
+        self.batch({"content": "Schritt 1 | $(date +%T) | R80\n" + self.confirmed()}, **self.AGENT)
+        self.run_hook("SubagentStop", last_assistant_message="", **self.AGENT)
+        self.assertNotIn("abgegeben", self.run_hook("UserPromptSubmit"))
+
+    def test_second_report_without_a_new_start(self):
+        self.batch({"url": MARKER}, **self.AGENT)
+        for _ in range(2):
+            self.report("x")
+            self.assertIn("abgegeben", self.run_hook("UserPromptSubmit"))
+            self.run_hook("SubagentStop", last_assistant_message="", **self.AGENT)
+            self.assertNotIn("abgegeben", self.run_hook("UserPromptSubmit"))
 
     def test_the_list_in_force_is_only_in_the_file(self):
         source = SCRIPT.read_text(encoding="utf-8")

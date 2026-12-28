@@ -20,6 +20,9 @@
           "Schritt",
           " | ",
           ":"
+        ],
+        "not": [
+          "Anwendung bestätigt"
         ]
       }
     ]
@@ -33,8 +36,14 @@
       "name": "Schrittzeile",
       "line": [
         "Schritt",
-        " | ",
-        ":"
+        " | "
+      ],
+      "any": [
+        ":",
+        "$(date"
+      ],
+      "not": [
+        "Anwendung bestätigt"
       ],
       "after": 6,
       "text": "Seit {count} Runden mit Werkzeugaufrufen hast du keine Schrittzeile geschrieben. Schreib sie jetzt, mit abgefragter Uhrzeit."
@@ -46,8 +55,14 @@
           "name": "Schrittzeile",
           "line": [
             "Schritt",
-            " | ",
-            ":"
+            " | "
+          ],
+          "any": [
+            ":",
+            "$(date"
+          ],
+          "not": [
+            "Anwendung bestätigt"
           ]
         },
         {

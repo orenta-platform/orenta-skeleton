@@ -20,18 +20,20 @@ Am Ende jeder Antwort im Hauptgespräch (Stop) nennt das Plugin einmal, welche A
 ## Kontrolle der Agenten (`agent`)
 
 - `during`: Hat ein Agent `after` Runden mit Werkzeugaufrufen lang keine passende Zeile geschrieben, sagt das Plugin es ihm, danach wieder nach ebenso vielen Runden.
-- `handover`: Gibt ein Agent ab, sieht das Plugin in seinem Bericht nach und in dem, was er vorher mit Werkzeugen geschrieben hat. Fehlt etwas, erfährt es das Hauptgespräch mit seinem nächsten Hinweis. Der Bericht wird nicht aufgehalten.
+- `handover`: Gibt ein Agent ab, sieht das Plugin in seinem Bericht nach und in dem, was er vorher mit Werkzeugen geschrieben hat. Fehlt etwas, erfährt es das Hauptgespräch mit einem seiner nächsten Hinweise. Der Bericht wird nicht aufgehalten.
 - `marker`: Geprüft wird, wenn er in einer Werkzeugeingabe des Agenten oder des Hauptgesprächs vorkam.
 
 ## Prüfungen
 
-Eine Zeile passt, wenn sie alle Zeichenfolgen von `line` und mindestens eine von `any` enthält. Ohne `each` genügt eine passende Zeile. Mit `each` muss jeder dieser Einträge als ganzes Wort in einer passenden Zeile stehen; fehlende werden genannt.
+Eine Zeile passt, wenn sie alle Zeichenfolgen von `line`, mindestens eine von `any` und keine von `not` enthält; Gross- und Kleinschreibung zählt nicht. Ohne `each` genügt eine passende Zeile. Mit `each` muss jeder dieser Einträge als ganzes Wort in einer passenden Zeile oder in einer Liste direkt darunter stehen; fehlende werden genannt.
 
 Gilt eine neue Reflexliste, ändern sich nur ihre Version und ihre Einträge in der Datei, nicht das Plugin.
 
 ## Grenzen
 
 - Es sieht nur, ob die Angaben dastehen, nicht ob sie stimmen; auch eine leere Vorlage der Zeile gilt.
+- Was ein Skript in eine Datei schreibt, sieht es nicht, nur was in der Werkzeugeingabe selbst steht. Dann kann es Angaben als fehlend melden, die in der Datei stehen; darum heisst die Meldung «Prüfe seine Spur».
+- Es prüft jeden Agenten, der Werkzeuge braucht, auch reine Suchagenten.
 - Beim Abgleich zählt die Nennung eines Eintrags. Stehen mehrere Fälle derselben Regel in der Liste, unterscheidet es sie nur, wenn die Einträge in der Datei verschieden heissen.
 - Gibt ein Agent einem anderen einen Auftrag, geht die Meldung trotzdem an das Hauptgespräch.
 - Es sperrt nichts. Nach der Meldung zu einer Antwort arbeitet Claude einmal weiter.

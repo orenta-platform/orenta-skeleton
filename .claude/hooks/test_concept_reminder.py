@@ -11,8 +11,8 @@ from pathlib import Path
 
 HOOKS = Path(__file__).resolve().parent
 SCRIPT = HOOKS / "concept_reminder.py"
-EVENTS = ("SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolUse", "PostToolUseFailure")
-LOCATION = "https://example.org/signpost"
+EVENTS = ("SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolBatch")
+LOCATION = "https://example.org/contents"
 SECRET = "DO-NOT-LOG-7f3a"
 
 
@@ -26,7 +26,7 @@ class ConceptReminderTest(unittest.TestCase):
 
     def write_concept(self, content):
         text = content if isinstance(content, str) else json.dumps(content)
-        (self.root / ".claude" / "concept.json").write_text(text, encoding="utf-8")
+        (self.root / ".claude" / "reflexes.json").write_text(text, encoding="utf-8")
 
     def run_hook(self, event, stdin=None):
         if stdin is None:
@@ -51,23 +51,32 @@ class ConceptReminderTest(unittest.TestCase):
     def test_every_event_reminds_and_is_recorded(self):
         for event in EVENTS:
             self.assertEqual(
-                f"Wende das Konzept auf diesen Schritt an. Wegweiser: {LOCATION}.",
+                f"Wende das Konzept auf diesen Schritt an. Inhaltsverzeichnis: {LOCATION}.",
                 self.context(event))
         self.assertEqual(list(EVENTS), [entry["event"] for entry in self.log()])
 
-    def test_actor_and_tool(self):
-        self.context("PostToolUse", json.dumps({"tool_name": "Read"}))
-        self.context("PostToolUse", json.dumps({"tool_name": "Bash", "agent_id": "a1"}))
-        self.assertEqual([("main", "Read"), ("subagent", "Bash")],
-                         [(entry["actor"], entry["tool"]) for entry in self.log()])
+    def test_actor(self):
+        self.context("PostToolBatch", json.dumps({"tool_calls": []}))
+        self.context("PostToolBatch", json.dumps({"tool_calls": [], "agent_id": "a1"}))
+        self.assertEqual(["main", "subagent"], [entry["actor"] for entry in self.log()])
+
+    def test_text_and_events_come_from_the_file(self):
+        self.write_concept({"location": LOCATION, "text": "Neu: {location}", "events": ["SessionStart"]})
+        self.assertEqual(f"Neu: {LOCATION}", self.context("SessionStart"))
+        self.assertEqual("", self.run_hook("UserPromptSubmit"))
+
+    def test_repository_file_is_complete(self):
+        data = json.loads((HOOKS.parent / "reflexes.json").read_text(encoding="utf-8"))
+        self.assertEqual({"location", "text", "events"}, set(data))
+        self.assertEqual(list(EVENTS), data["events"])
+        self.assertIn("{location}", data["text"])
 
     def test_no_content_in_log_or_output(self):
-        payload = json.dumps({"prompt": SECRET, "tool_name": "Bash", "cwd": SECRET,
-                              "tool_input": {"command": SECRET},
-                              "tool_response": {"stdout": SECRET}, "error": SECRET})
+        payload = json.dumps({"prompt": SECRET, "cwd": SECRET, "tool_calls": [
+            {"tool_name": SECRET, "tool_input": {"command": SECRET}, "tool_response": SECRET}]})
         for event in EVENTS:
             self.assertNotIn(SECRET, self.run_hook(event, payload))
-        self.assertEqual({"time", "event", "actor", "tool"},
+        self.assertEqual({"time", "event", "actor"},
                          {key for entry in self.log() for key in entry})
         for path in self.root.rglob("*"):
             if path.is_file():
@@ -76,21 +85,21 @@ class ConceptReminderTest(unittest.TestCase):
     def test_unusable_location_is_named(self):
         for location in (None, "", 7, "https://example.org/a b", "two\nlines"):
             self.write_concept({"location": location})
-            self.assertIn("Wegweiser: fehlt", self.context("UserPromptSubmit"))
+            self.assertIn("Inhaltsverzeichnis: fehlt", self.context("UserPromptSubmit"))
 
     def test_missing_or_broken_concept_file(self):
         for content in ("{broken", "[]", "", None):
             if content is None:
-                (self.root / ".claude" / "concept.json").unlink()
+                (self.root / ".claude" / "reflexes.json").unlink()
             else:
                 self.write_concept(content)
             for event in EVENTS:
                 line = self.context(event)
-                self.assertIn("Wegweiser: fehlt", line)
+                self.assertIn("Inhaltsverzeichnis: fehlt", line)
 
     def test_broken_input(self):
         for stdin in ("", "not json", "[1]"):
-            self.context("PostToolUse", stdin)
+            self.context("PostToolBatch", stdin)
 
     def test_unwritable_log_still_reminds(self):
         (self.root / ".claude" / "hook-log").write_text("a file, not a folder", encoding="utf-8")

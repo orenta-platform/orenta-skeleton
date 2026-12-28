@@ -1,7 +1,9 @@
 """Claude Code hook: remind the actor to apply the concept, and record that the hook ran.
 
-Emits one short line with the link to the signpost read from .claude/concept.json; the
-signpost lists where the concept and all other documents are. It never
+Emits one short line with the link to the table of contents. Location, text and events come from
+.claude/reflexes.json, which the plugin repo-reflex reads as well; the table of contents lists where
+the concept and all other documents are. PostToolBatch stands for "after each step": it fires
+once before the next request to the model, not once per tool. The hook never
 blocks (exit code is always 0), changes nothing but its own local log, and never records the
 content of a message, a tool input or a tool result.
 """
@@ -13,7 +15,8 @@ import re
 import sys
 from pathlib import Path
 
-EVENTS = ("SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolUse", "PostToolUseFailure")
+EVENTS = ("SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolBatch")
+DEFAULT_TEXT = "Wende das Konzept auf diesen Schritt an. Inhaltsverzeichnis: {location}."
 LOCATION = re.compile(r"https://[^\s\"'<>]{1,200}")
 
 
@@ -30,30 +33,31 @@ def read_input():
     return data if isinstance(data, dict) else {}
 
 
-def read_location(root):
-    """Return the link to the signpost, or None if it is missing or unusable."""
+def read_reflexes(root):
+    """Return the content of the reflex file, or an empty dict if it is missing or broken."""
     try:
-        data = json.loads((root / ".claude" / "concept.json").read_text(encoding="utf-8"))
-        value = data.get("location")
+        data = json.loads((root / ".claude" / "reflexes.json").read_text(encoding="utf-8"))
     except Exception:
-        return None
-    return value if isinstance(value, str) and LOCATION.fullmatch(value) else None
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
-def reminder(location):
-    return "Wende das Konzept auf diesen Schritt an. Wegweiser: {}.".format(
-        location or "fehlt (.claude/concept.json prüfen)")
+def reminder(reflexes):
+    location, text = reflexes.get("location"), reflexes.get("text")
+    if not (isinstance(location, str) and LOCATION.fullmatch(location)):
+        location = "fehlt (.claude/reflexes.json prüfen)"
+    if not (isinstance(text, str) and "{location}" in text):
+        text = DEFAULT_TEXT
+    return text.replace("{location}", location)
 
 
 def record(root, event, data):
     folder = root / ".claude" / "hook-log"
     folder.mkdir(parents=True, exist_ok=True)
-    tool = data.get("tool_name")
     entry = {
         "time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "event": event,
         "actor": "subagent" if data.get("agent_id") else "main",
-        "tool": re.sub(r"[^\w.:-]", "_", tool)[:100] if isinstance(tool, str) else None,
     }
     with open(folder / "hooks.jsonl", "a", encoding="utf-8") as log:
         log.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -66,8 +70,12 @@ def main():
     if event not in EVENTS:
         return
     root = project_dir()
+    reflexes = read_reflexes(root)
+    chosen = reflexes.get("events")
+    if isinstance(chosen, list) and event not in chosen:
+        return
     output = {"hookSpecificOutput": {"hookEventName": event,
-                                     "additionalContext": reminder(read_location(root))}}
+                                     "additionalContext": reminder(reflexes)}}
     # ASCII output, so that the console encoding cannot make printing fail.
     print(json.dumps(output), flush=True)
     record(root, event, data)

@@ -1,7 +1,7 @@
 """Claude Code hook: remind the actor to apply the concept, and record that the hook ran.
 
-Emits one short line with the link to the overview. Location, text and events come from
-.claude/reflexes.json, which the plugin repo-reflex reads as well; the overview lists where
+Emits one short line with the link to the table of contents. Location, text and events come from
+.claude/reflexes.json, which the plugin repo-reflex reads as well; the table of contents lists where
 the concept and all other documents are. PostToolBatch stands for "after each step": it fires
 once before the next request to the model, not once per tool. The hook never
 blocks (exit code is always 0), changes nothing but its own local log, and never records the
@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolBatch")
-DEFAULT_TEXT = "Wende das Konzept auf diesen Schritt an. Übersicht: {location}."
+DEFAULT_TEXT = "Wende das Konzept auf diesen Schritt an. Inhaltsverzeichnis: {location}."
 LOCATION = re.compile(r"https://[^\s\"'<>]{1,200}")
 
 

@@ -1,6 +1,6 @@
 {
   "location": "https://claude.ai/artifact/5Z7jQspkE4bCYSw2SrcE91",
-  "text": "Wende das Konzept auf diesen Schritt an, wenn du am Projekt Orenta arbeitest. Übersicht: {location}.",
+  "text": "Wende das Konzept auf diesen Schritt an, wenn du am Projekt Orenta arbeitest. Inhaltsverzeichnis: {location}.",
   "events": [
     "SessionStart",
     "UserPromptSubmit",

@@ -1,0 +1,8 @@
+{
+  "name": "repo-reflex",
+  "version": "0.2.0",
+  "description": "Gibt bei Hook-Ereignissen die Hinweise aus, die eine Datei in einem GitHub-Repo vorgibt.",
+  "author": { "name": "Arthur Stocker" },
+  "repository": "https://github.com/orenta-platform/orenta-skeleton",
+  "license": "Apache-2.0"
+}

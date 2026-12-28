@@ -23,5 +23,75 @@
         ]
       }
     ]
+  },
+  "agent": {
+    "marker": [
+      "5Z7jQspkE4bCYSw2SrcE91",
+      "orenta-platform/"
+    ],
+    "during": {
+      "name": "Schrittzeile",
+      "line": [
+        "Schritt",
+        " | ",
+        ":"
+      ],
+      "after": 6,
+      "text": "Seit {count} Runden mit Werkzeugaufrufen hast du keine Schrittzeile geschrieben. Schreib sie jetzt, mit abgefragter Uhrzeit."
+    },
+    "handover": {
+      "text": "Der Agent {agent} hat abgegeben. In seinem Bericht und in dem, was er geschrieben hat, fehlt: {missing}. Prüfe seine Spur, bevor du das Ergebnis verwendest.",
+      "checks": [
+        {
+          "name": "Schrittzeile",
+          "line": [
+            "Schritt",
+            " | ",
+            ":"
+          ]
+        },
+        {
+          "name": "Bestätigung mit der geltenden Reflexliste 25.12.2026-1",
+          "line": [
+            "Anwendung bestätigt",
+            " | ",
+            "25.12.2026-1"
+          ]
+        },
+        {
+          "name": "Abgleich der Reflexliste zu",
+          "any": [
+            "ausgelöst",
+            "nachgeholt",
+            "trifft nicht zu"
+          ],
+          "each": [
+            "R33",
+            "R42",
+            "R47",
+            "R53",
+            "R60",
+            "R63",
+            "R65",
+            "R71",
+            "R72",
+            "R73",
+            "R76",
+            "R79",
+            "R80",
+            "R83",
+            "R85",
+            "R87",
+            "R93",
+            "R97",
+            "R99",
+            "R102",
+            "R106",
+            "R118",
+            "R119"
+          ]
+        }
+      ]
+    }
   }
 }

@@ -6,5 +6,42 @@
     "UserPromptSubmit",
     "SubagentStart",
     "PostToolBatch"
-  ]
+  ],
+  "handover": {
+    "marker": [
+      "5Z7jQspkE4bCYSw2SrcE91",
+      "orenta-platform/"
+    ],
+    "text": "Vor der Abgabe fehlt: {missing} (R102 Teil 1). Hole es jetzt nach und gib nur die Ergänzung aus, nicht die ganze Antwort nochmals. Was du nicht mehr belegen kannst, kennzeichnest du als nachgetragen oder geschätzt. Inhaltsverzeichnis: {location}.",
+    "checks": {
+      "Stop": [
+        {
+          "name": "Schrittzeile",
+          "line": [
+            "Schritt",
+            " | ",
+            "Abstand"
+          ]
+        }
+      ],
+      "SubagentStop": [
+        {
+          "name": "Schrittzeile",
+          "line": [
+            "Schritt",
+            " | ",
+            "Abstand"
+          ]
+        },
+        {
+          "name": "Bestätigung mit Reflexliste",
+          "line": [
+            "Anwendung bestätigt",
+            " | ",
+            "Reflexliste"
+          ]
+        }
+      ]
+    }
+  }
 }

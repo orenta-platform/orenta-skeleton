@@ -4,7 +4,7 @@ Ein Plugin, das Hooks ausführt, die eine Datei im Repo als Text beschreibt. Wel
 
 - **Ort der Datei:** `source.json` (Repo, Branch, Pfad). Das Repo muss öffentlich lesbar sein.
 - **Änderungen** wirken nach höchstens etwa 10 Minuten: GitHub und das Plugin behalten die Datei je bis zu 5 Minuten. Ist das Repo nicht erreichbar oder die Datei kein gültiges JSON, gilt die letzte gute Kopie.
-- **Fehler** in einem einzelnen Hook nennt das Plugin beim Start und bei der nächsten Nachricht; die übrigen Hooks laufen.
+- **Fehler** in einem einzelnen Hook nennt das Plugin beim Start und bei jeder Nachricht, bis die Datei stimmt, höchstens fünf auf einmal; die übrigen Hooks laufen. Es nennt auch Namen, die ein Hook abfragt, aber keiner merkt oder zählt.
 
 ## Was die Datei kann, und was nicht
 
@@ -17,6 +17,7 @@ Beim Installieren warnt Claude trotzdem, das Plugin könne Code ausführen. Das 
 | Teil | Inhalt |
 | --- | --- |
 | Texte | jeder Text auf oberster Ebene, z. B. `location`; in Meldungen als `{location}` verwendbar |
+| `events` | Ereignisse für den Hook in `.claude/hooks/`, der in Sitzungen im Repo läuft; das Plugin beachtet sie nicht |
 | `patterns` | Muster: wonach gesucht wird |
 | `hooks` | die Hooks, in der Reihenfolge, in der sie laufen |
 
@@ -41,10 +42,10 @@ Ein Muster hat einen `name` (so heisst es in Meldungen) und trifft auf eine Zeil
 | `mark`, `forget` | einen Namen merken, einen Namen vergessen |
 | `count`, `reset` | Zähler erhöhen, Zähler zurücksetzen |
 | `say` | dem sagen, bei dem der Hook läuft; bei Stop und SubagentStop arbeitet er darauf einmal weiter |
-| `tell_main` | aus einem Agenten dem Hauptgespräch sagen, mit einem seiner nächsten Hinweise; `{agent}` nennt den Agenten |
+| `tell_main` | nur mit `who`: `agent`; dem Hauptgespräch sagen, mit einem seiner nächsten Hinweise; `{agent}` nennt den Agenten |
 | `deny` | nur bei PreToolUse: den Aufruf ablehnen, mit diesem Grund |
 
-Alle Bedingungen eines Hooks müssen zutreffen. Gemerkt und gezählt wird je Agent; was im Hauptgespräch gemerkt ist, sehen auch seine Agenten.
+Alle Bedingungen eines Hooks müssen zutreffen. Gemerkt und gezählt wird je Agent; `if_kept` und `if_not_kept` sehen in einem Agenten auch, was im Hauptgespräch gemerkt ist, `if_missing` nicht.
 
 ### Beispiel
 
@@ -61,4 +62,6 @@ Alle Bedingungen eines Hooks müssen zutreffen. Gemerkt und gezählt wird je Age
 - Es liest Werkzeugeingaben, Nachrichten und Antworten lokal und sendet nichts davon. Gespeichert werden nur Namen, Zähler und Texte aus der Datei, dazu Art und Kennung eines Agenten, für den eine Meldung offen ist.
 - Wer in den Branch schreiben darf, bestimmt, was Claude gesagt bekommt und welche Aufrufe abgelehnt werden, in allen Gesprächen des Kontos.
 - In einer Sitzung im Repo selbst kommt der Hinweis vermutlich doppelt (nicht beobachtet), weil dort auch der Hook aus `.claude/hooks/` läuft.
+- `deny` ist keine sichere Sperre: Ist die Datei nicht ladbar und keine Kopie da, geht der Aufruf durch. Ohne `tools` und ohne Bedingung lehnt es jeden Werkzeugaufruf ab, bis die Datei berichtigt ist.
+- Das Skript startet vor und nach jedem Werkzeugaufruf, auch ohne passenden Hook (gemessen je rund 40 ms).
 - Es braucht `python3` und `curl`.

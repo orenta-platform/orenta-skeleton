@@ -315,6 +315,49 @@ class ReflexTest(unittest.TestCase):
         self.run_hook("PreToolUse", tool_name="Bash", tool_input={"message": "x"}, **self.AGENT)
         self.assertNotIn("hat abgegeben", self.run_hook("UserPromptSubmit"))
 
+    def test_agent_that_used_no_tool_is_not_reported(self):
+        self.batch({"url": MARKER})
+        self.run_hook("SubagentStart", **self.AGENT)
+        self.run_hook("SubagentStop", last_assistant_message="kurz", **self.AGENT)
+        self.assertNotIn("hat abgegeben", self.run_hook("UserPromptSubmit"))
+
+    def test_unread_notice_survives_new_work_unchanged(self):
+        rules = json.loads(CONFIG.read_text(encoding="utf-8"))["patterns"]["reflexliste"]["each"]
+        self.batch({"url": MARKER}, **self.AGENT)
+        self.report(STEP + "\n" + self.confirmed().replace(rules[-1], "x"))
+        self.run_hook("SubagentStart", **self.AGENT)
+        self.batch({"command": "ls"}, **self.AGENT)
+        self.report(STEP + "\n" + self.confirmed())
+        text = self.run_hook("UserPromptSubmit")
+        self.assertEqual(1, text.count("hat abgegeben"))
+        self.assertIn(rules[-1], text)
+        self.assertNotIn(rules[0], text)
+
+    def test_agent_sees_what_the_main_conversation_kept(self):
+        self.serve({"patterns": {"p": {"name": "P", "line": ["xyz"]}}, "hooks": [
+            {"on": ["UserPromptSubmit"], "read": "prompt", "keep": ["p"]},
+            {"on": ["PostToolBatch"], "who": "agent", "if_kept": ["p"], "say": "gesehen"}]})
+        self.run_hook("UserPromptSubmit", prompt="abc")
+        self.assertEqual("", self.batch({"command": "ls"}, **self.AGENT))
+        self.run_hook("UserPromptSubmit", prompt="a XYZ")
+        self.assertIn("gesehen", self.batch({"command": "ls"}, **self.AGENT))
+
+    def test_slips_of_the_pen_are_named(self):
+        for data in ({"hooks": [{"on": ["Stop"], "if_kept": ["tipp"], "say": "x"}]},
+                     {"hooks": [{"on": ["Stop"], "if_every": {"counter": "tipp", "n": 1}, "say": "x"}]},
+                     {"hooks": [], "tipp": {}}, {"hooks": [{"on": ["Stop"], "mark": ["tipp"], "tell_main": "x"}]}):
+            self.serve(data)
+            self.assertIn("Nicht verstanden", self.run_hook("UserPromptSubmit"), data)
+
+    def test_old_states_are_dropped(self):
+        self.run_hook("UserPromptSubmit")
+        path = self.root / "data" / "state" / "old.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+        os.utime(path, (time.time() - 8 * 86400,) * 2)
+        self.run_hook("SessionStart")
+        self.assertFalse(path.exists())
+
     def test_tools_side_by_side_lose_nothing(self):
         self.serve({"patterns": {}, "hooks": [{"on": ["PostToolUse"], "count": ["n"]},
                                               {"on": ["Stop"], "if_every": {"counter": "n", "n": 1}, "say": "{count}"}]})

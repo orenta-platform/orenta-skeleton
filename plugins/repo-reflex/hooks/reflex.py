@@ -87,7 +87,17 @@ def hook_error(hook, patterns):
         return "if_every braucht counter und n"
     if "deny" in hook and hook["on"] != ["PreToolUse"]:
         return "deny geht nur bei PreToolUse"
+    if "tell_main" in hook and hook.get("who") != "agent":
+        return "tell_main braucht who: agent"
     return ""
+
+
+def loose_names(hooks):
+    """Return names that a hook asks for but no hook ever remembers or counts: usually a slip of the pen."""
+    kept = {name for hook in hooks for key in ("keep", "mark") for name in hook.get(key, [])}
+    counted = {name for hook in hooks for name in hook.get("count", [])}
+    asked = {name for hook in hooks for key in ("if_kept", "if_not_kept") for name in hook.get(key, [])}
+    return sorted(asked - kept) + sorted({hook["if_every"]["counter"] for hook in hooks if "if_every" in hook} - counted)
 
 
 def parse(raw):
@@ -108,6 +118,13 @@ def parse(raw):
             errors.append("hooks, Nr. {}: {}".format(number, error))
         else:
             hooks.append(hook)
+    loose = loose_names(hooks)
+    if loose and not errors:
+        errors.append("nirgends gemerkt oder gezählt: " + ", ".join(loose))
+    unknown = [key for key, value in data.items() if not isinstance(value, str)
+               and key not in ("patterns", "hooks", "events")]
+    if unknown:
+        errors.append("unbekannter Teil " + ", ".join(unknown))
     texts = {key: value for key, value in data.items() if isinstance(value, str)}
     return {"texts": texts, "patterns": patterns, "hooks": hooks, "errors": errors}
 
@@ -328,6 +345,8 @@ def run(event, payload, data):
         for name in hook.get("keep", []):
             own.kept |= seen[name]
         own.kept |= set(hook.get("mark", []))
+        if "forget" in hook and agent:
+            settle_notices(session, agent, own, data)
         for name in hook.get("forget", []):
             own.forget(name)
         for name in hook.get("count", []):
@@ -342,6 +361,22 @@ def run(event, payload, data):
         denied = denied or fill(hook.get("deny", ""), values, data["texts"])
     own.save()
     return said, denied
+
+
+def settle_notices(session, agent, own, data):
+    """Fix what is still to be said about the work so far, before the agent forgets it."""
+    for path in STATE.glob("{}.{}.*.notice".format(digest(session), digest(agent))):
+        try:
+            notice = json.loads(path.read_text(encoding="utf-8"))
+            if not notice["missing"]:
+                continue
+            absent = missing(notice["missing"], data["patterns"], own.kept)
+            if absent:
+                notice["values"]["missing"], notice["missing"] = "; ".join(absent), None
+                write(path.with_name("{}.{}.notice".format(path.name[:-7], time.time_ns())), notice)
+            path.unlink()
+        except Exception:
+            continue
 
 
 def take_notices(session, data, room):

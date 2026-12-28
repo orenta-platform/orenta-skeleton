@@ -3,15 +3,16 @@
 source.json names the repository, ref and path. That file is data and is never executed. It has two parts:
 
 1. Reminder: {"location": "<link>", "text": "... {location} ...", "events": ["<hook event>"]}
-2. Handover (optional): {"handover": {"marker": ["<string>"], "text": "... {missing} ... {location} ...",
-   "checks": {"Stop": [{"name": "<label>", "line": ["<string>", ...]}], "SubagentStop": [...]}}}
+2. Answer check (optional): {"answer": {"marker": ["<string>"], "text": "... {missing} ... {location} ...",
+   "checks": [{"name": "<label>", "line": ["<string>", ...]}]}}
 
-A check is met when one line of the final message, or of a tool input of the same work, holds all its strings.
-At the end of a work that used tools, in a session where a marker occurred in a tool input, the hook names the
-missing checks once. It never denies anything, and it cannot tell whether what is written is true.
+A check is met when one line of the answer holds all its strings. In a session where a marker occurred in a
+tool input, the hook names the missing checks once per answer (Stop). It never denies anything, and it cannot
+tell whether what is written is true. Reports of agents are not checked: they are delivered before SubagentStop,
+so an addition would not reach whoever gave the task.
 
-Between the calls it keeps, per session and actor, only whether a marker occurred, whether tools were used and
-which checks were met; never the content of a message or a tool call. The exit code is always 0.
+Between the calls it keeps one empty file per session in which a marker occurred, and never any content of a
+message or a tool call. The exit code is always 0.
 """
 
 import hashlib
@@ -24,7 +25,6 @@ import time
 from pathlib import Path
 
 REMINDERS = ("SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolBatch")
-HANDOVERS = ("Stop", "SubagentStop")
 LOCATION = re.compile(r"https://[^\s\"'<>]{1,200}")
 MAX_AGE = 300
 MAX_TEXT = 1000
@@ -46,19 +46,18 @@ def strings(value):
 
 
 def parse(raw):
-    """Return the usable part of the file; raise if the reminder is broken, drop a broken handover."""
+    """Return the usable part of the file; raise if the reminder is broken, drop a broken answer check."""
     data = json.loads(raw)
     if not LOCATION.fullmatch(data["location"]) or "{location}" not in data["text"]:
         raise ValueError("location or text")
     result = {"location": data["location"], "text": data["text"],
               "events": [event for event in REMINDERS if event in data["events"]]}
-    handover = data.get("handover")
+    answer = data.get("answer")
     try:
-        checks = {event: handover["checks"].get(event, []) for event in HANDOVERS}
-        if (strings(handover["marker"]) and "{missing}" in handover["text"]
-                and all(isinstance(c["name"], str) and strings(c["line"]) for cs in checks.values() for c in cs)):
-            result["handover"] = {"marker": handover["marker"], "text": handover["text"], "checks": checks}
-    except (TypeError, KeyError, AttributeError):
+        if (strings(answer["marker"]) and "{missing}" in answer["text"] and answer["checks"]
+                and all(isinstance(c["name"], str) and strings(c["line"]) for c in answer["checks"])):
+            result["answer"] = {key: answer[key] for key in ("marker", "text", "checks")}
+    except (TypeError, KeyError):
         pass
     return result
 
@@ -104,17 +103,8 @@ def load(url, event):
     return data
 
 
-def state_path(payload, agent):
-    key = "{}\n{}".format(payload.get("session_id"), agent or "main")
-    return DATA / "state" / (hashlib.sha256(key.encode()).hexdigest()[:32] + ".json")
-
-
-def read_state(path):
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-        return {"marker": bool(state["marker"]), "tools": bool(state["tools"]), "met": list(state["met"])}
-    except Exception:
-        return {"marker": False, "tools": False, "met": []}
+def marker_file(payload):
+    return DATA / "state" / hashlib.sha256(str(payload.get("session_id")).encode()).hexdigest()[:32]
 
 
 def drop_old_states():
@@ -138,44 +128,22 @@ def texts(value):
             yield from texts(item)
 
 
-def met(check, lines):
-    return any(all(part in line for part in check["line"]) for line in lines)
+def note_marker(payload, answer):
+    """Remember that this session works on something the marker stands for."""
+    for call in payload.get("tool_calls") or []:
+        if any(marker in text for text in texts(call.get("tool_input")) for marker in answer["marker"]):
+            path = marker_file(payload)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            return
 
 
-def track(event, payload, handover):
-    """Update the state before a reminder: a new message starts a new work, a batch adds to it."""
-    path = state_path(payload, payload.get("agent_id"))
-    state = read_state(path)
-    if event == "SessionStart":
-        drop_old_states()
-        return
-    if event in ("UserPromptSubmit", "SubagentStart"):
-        state["tools"], state["met"] = False, []
-    elif event == "PostToolBatch":
-        found = [text for call in payload.get("tool_calls") or [] for text in texts(call.get("tool_input"))]
-        lines = [line for text in found for line in text.splitlines()]
-        state["tools"] = True
-        state["marker"] = state["marker"] or any(m in text for m in handover["marker"] for text in found)
-        checks = [check for cs in handover["checks"].values() for check in cs]
-        state["met"] = sorted(set(state["met"]) | {c["name"] for c in checks if met(c, lines)})
-    write(path, state)
-
-
-def missing_at_handover(event, payload, handover):
-    if payload.get("stop_hook_active"):
-        return []
-    agent = payload.get("agent_id") if event == "SubagentStop" else None
-    if event == "SubagentStop" and not (agent and payload.get("agent_type")):
-        return []  # an internal agent of Claude Code
-    if event == "Stop" and any(task.get("status") == "running" and task.get("type") != "shell"
-                               for task in payload.get("background_tasks") or []):
-        return []  # the work is not finished, it waits for an agent
-    state = read_state(state_path(payload, agent))
-    marker = state["marker"] or read_state(state_path(payload, None))["marker"]
-    if not (state["tools"] and marker):
+def missing_in_answer(payload, answer):
+    if payload.get("stop_hook_active") or not marker_file(payload).exists():
         return []
     lines = (payload.get("last_assistant_message") or "").splitlines()
-    return [c["name"] for c in handover["checks"][event] if c["name"] not in state["met"] and not met(c, lines)]
+    return [check["name"] for check in answer["checks"]
+            if not any(all(part in line for part in check["line"]) for line in lines)]
 
 
 def say(event, text):
@@ -186,7 +154,7 @@ def say(event, text):
 
 def main():
     event = sys.argv[1] if len(sys.argv) > 1 else ""
-    if event not in REMINDERS + HANDOVERS:
+    if event not in REMINDERS + ("Stop",):
         return
     try:
         payload = json.loads(sys.stdin.read())
@@ -199,18 +167,20 @@ def main():
         if event in ("SessionStart", "UserPromptSubmit"):
             say(event, "Die Hinweise aus dem Repo konnten nicht geladen werden (Ort: source.json im Plugin).")
         return
-    handover = data.get("handover")
-    if event in HANDOVERS:
-        missing = missing_at_handover(event, payload, handover) if handover else []
+    answer = data.get("answer")
+    if event == "Stop":
+        missing = missing_in_answer(payload, answer) if answer else []
         if missing:
-            say(event, handover["text"].replace("{missing}", ", ".join(missing))
+            say(event, answer["text"].replace("{missing}", ", ".join(missing))
                 .replace("{location}", data["location"]))
         return
-    if handover:
-        try:
-            track(event, payload, handover)
-        except Exception:  # the reminder matters more than the state
-            pass
+    try:
+        if event == "SessionStart":
+            drop_old_states()
+        elif event == "PostToolBatch" and answer:
+            note_marker(payload, answer)
+    except Exception:  # the reminder matters more than the check
+        pass
     if event in data["events"]:
         say(event, data["text"].replace("{location}", data["location"]))
 

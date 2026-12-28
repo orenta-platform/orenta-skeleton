@@ -13,8 +13,7 @@ HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "reflex.py"
 CONFIG = HERE.parents[2] / ".claude" / "reflexes.json"
 MARKER = "https://claude.ai/artifact/5Z7jQspkE4bCYSw2SrcE91"
-STEP = "Schritt 1 | 10:00:00 | erreicht | R102 | erfüllt | Abstand: keiner"
-CONFIRMED = "Anwendung bestätigt | 3 Schritte | Reflexliste 1 | Befunde gegen mich: 0"
+STEP = "Schritt 1 | 10:00:00 | erreicht | R102 | keiner | Abstand: keiner | offen: nichts"
 SECRET = "DO-NOT-STORE-7f3a"
 
 
@@ -55,22 +54,25 @@ class ReflexTest(unittest.TestCase):
         self.assertIn("Schrittzeile", self.run_hook("Stop", last_assistant_message="fertig"))
         self.assertEqual("", self.run_hook("Stop", last_assistant_message="fertig", stop_hook_active=True))
 
-    def test_line_in_the_answer_or_in_a_tool_input(self):
-        self.batch({"url": MARKER})
+    def test_line_must_be_in_the_answer(self):
+        self.batch({"url": MARKER, "text": STEP})
         self.assertEqual("", self.run_hook("Stop", last_assistant_message="Text\n*" + STEP + "*"))
-        self.batch({"payload": {"ops": [{"content": "a\n" + STEP}]}})
-        self.assertEqual("", self.run_hook("Stop", last_assistant_message="fertig"))
+        self.assertIn("Schrittzeile", self.run_hook("Stop", last_assistant_message="fertig"))
+
+    def test_line_without_distance_counts(self):
+        self.batch({"url": MARKER})
+        self.assertEqual("", self.run_hook("Stop", last_assistant_message="Schritt 1 | 10:00:00 | R80 | erfüllt"))
+        self.assertNotEqual("", self.run_hook("Stop", last_assistant_message="| Schritt | Aufgabe |"))
 
     def test_strings_on_different_lines_do_not_count(self):
         self.batch({"url": MARKER})
-        self.assertNotEqual("", self.run_hook("Stop", last_assistant_message="Schritt\n | \nAbstand"))
+        self.assertNotEqual("", self.run_hook("Stop", last_assistant_message="Schritt\n | \n10:00"))
 
-    def test_new_message_starts_a_new_work(self):
-        self.batch({"url": MARKER, "text": STEP})
-        self.run_hook("UserPromptSubmit")
-        self.assertEqual("", self.run_hook("Stop", last_assistant_message="nur geredet"))
-        self.batch({"command": "ls"})
-        self.assertIn("Schrittzeile", self.run_hook("Stop", last_assistant_message="fertig"))
+    def test_every_answer_after_the_marker_is_checked(self):
+        self.batch({"url": MARKER})
+        for _ in range(2):  # a new message or the report of an agent
+            self.run_hook("UserPromptSubmit")
+            self.assertIn("Schrittzeile", self.run_hook("Stop", last_assistant_message="ohne Werkzeug"))
 
     def test_silent_without_marker(self):
         self.batch({"command": "ls"})
@@ -82,24 +84,9 @@ class ReflexTest(unittest.TestCase):
         self.run_hook("PostToolBatch", tool_calls=[{"tool_input": {}, "tool_response": MARKER}])
         self.assertEqual("", self.run_hook("Stop", last_assistant_message="fertig"))
 
-    def test_waiting_for_an_agent_is_no_handover(self):
-        self.batch({"url": MARKER})
-        waiting = [{"type": "subagent", "status": "running"}]
-        self.assertEqual("", self.run_hook("Stop", last_assistant_message="läuft", background_tasks=waiting))
-        shell = [{"type": "shell", "status": "running"}]
-        self.assertNotEqual("", self.run_hook("Stop", last_assistant_message="x", background_tasks=shell))
-
-    def test_subagent(self):
-        self.batch({"url": MARKER})
-        agent = {"agent_id": "a1", "agent_type": "general-purpose"}
-        self.run_hook("SubagentStart", **agent)
-        self.assertEqual("", self.run_hook("SubagentStop", last_assistant_message="x", **agent))
-        self.batch({"command": "ls"}, agent_id="a1")
-        text = self.run_hook("SubagentStop", last_assistant_message="x", **agent)
-        self.assertIn("Schrittzeile, Bestätigung", text)
-        done = STEP + "\n" + CONFIRMED
-        self.assertEqual("", self.run_hook("SubagentStop", last_assistant_message=done, **agent))
-        self.assertEqual("", self.run_hook("SubagentStop", last_assistant_message="x", agent_id="a1", agent_type=""))
+    def test_agents_are_not_checked(self):
+        self.batch({"url": MARKER}, agent_id="a1")
+        self.assertEqual("", self.run_hook("SubagentStop", agent_id="a1", agent_type="x", last_assistant_message="x"))
 
     def test_no_content_is_stored(self):
         self.batch({"url": MARKER, "text": SECRET})
@@ -108,11 +95,11 @@ class ReflexTest(unittest.TestCase):
             if path.is_file():
                 self.assertNotIn(SECRET, path.read_text(encoding="utf-8"))
 
-    def test_old_file_or_broken_handover_keeps_the_reminder(self):
+    def test_old_file_or_broken_check_keeps_the_reminder(self):
         data = json.loads(CONFIG.read_text(encoding="utf-8"))
-        for handover in (None, [], {}, {"marker": [], "text": "{missing}", "checks": {}},
-                         {"marker": ["x"], "text": "{missing}", "checks": {"Stop": [{"name": "x"}]}}):
-            data["handover"] = handover
+        for answer in (None, [], {}, {"marker": [], "text": "{missing}", "checks": []},
+                         {"marker": ["x"], "text": "{missing}", "checks": [{"name": "x"}]}):
+            data["answer"] = answer
             self.served.write_text(json.dumps(data), encoding="utf-8")
             old = time.time() - 600
             if (self.root / "data").exists():

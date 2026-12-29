@@ -79,7 +79,7 @@ class ReflexTest(unittest.TestCase):
         text = order("Lies die README.")
         for part in ("nicht genannt: Schrittzeile; Reflexliste.", MARKER):
             self.assertIn(part, text)
-        self.assertIn("nicht genannt: Reflexliste.", order("Gib Schrittzeilen aus.", "Task"))
+        self.assertIn("nicht genannt: Reflexliste.", order("Gib Schrittzeilen aus."))
         self.assertEqual("", order("Schrittzeilen laufend.\nReflexliste je Eintrag anwenden."))
         self.assertEqual("", order("Lies die README.", "Bash"))
         self.assertIn("Reflexliste", order("Lies die README."))  # each order counts for itself

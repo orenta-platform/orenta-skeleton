@@ -2,6 +2,8 @@
 
 Ein Plugin, das Hooks ausführt, die Dateien im Repo als Text beschreiben. In welchen Projekten es arbeitet, welche Hooks es gibt, worauf sie achten und was sie sagen, steht nur in diesen Dateien. Wer etwas ändert, ändert eine Datei; das Plugin bleibt, wie es ist.
 
+Wer am Plugin oder an den Hooks weiterarbeitet, liest zuerst [Weiterarbeiten](#weiterarbeiten).
+
 - **Einstieg:** `source.json` im Plugin nennt eine einzige Datei (Repo, Branch, Pfad), den Einstieg. Er nennt die Projekte und wo deren Dateien liegen. Zieht die Datei eines Projekts um, ändert man nur den Einstieg.
 - **Überall gleich:** Das Plugin ist im Claude-Konto gespeichert; der Einstieg gilt darum in jedem Gespräch, in dem das Plugin läuft.
 - Alle genannten Repos müssen öffentlich lesbar sein.
@@ -41,13 +43,13 @@ Claude Code sagt einem Hook nicht, in welchem Claude-Projekt das Gespräch läuf
 | Teil | Inhalt |
 | --- | --- |
 | Texte | jeder Text auf oberster Ebene, z. B. `location`; in Meldungen als `{location}` verwendbar |
-| `events` | Ereignisse für den Hook in `.claude/hooks/`, der in Sitzungen im Repo läuft; das Plugin beachtet sie nicht |
+| `events` | Ereignisse für den Hook in `.claude/hooks/`, der in Sitzungen im Repo läuft und auch `text` und `location` liest; das Plugin beachtet `events` nicht |
 | `patterns` | Muster: wonach gesucht wird |
 | `hooks` | die Hooks, in der Reihenfolge, in der sie laufen |
 
 ### Muster
 
-Ein Muster hat einen `name` (so heisst es in Meldungen) und trifft auf eine Zeile zu, wenn sie alle Texte von `line`, mindestens einen von `any` und keinen von `not` enthält. Gross- und Kleinschreibung zählt nicht. Mit `each` muss jeder dieser Einträge als ganzes Wort in einer solchen Zeile oder in einer Liste darunter stehen.
+Ein Muster hat einen `name` (so heisst es in Meldungen), mindestens `line` oder `any` und auf Wunsch eine `note`. Es trifft auf eine Zeile zu, wenn sie alle Texte von `line`, mindestens einen von `any` und keinen von `not` enthält. Gross- und Kleinschreibung zählt nicht. Mit `each` muss jeder dieser Einträge als ganzes Wort in einer solchen Zeile oder in einer Liste darunter stehen.
 
 ### Hooks
 
@@ -57,7 +59,7 @@ Ein Muster hat einen `name` (so heisst es in Meldungen) und trifft auf eine Zeil
 | `on` | Ereignisse, siehe unten |
 | `who` | nur im Hauptgespräch (`main`) oder nur in Agenten (`agent`) |
 | `tools` | nur bei diesen Werkzeugen |
-| `read` | worin gesucht wird: `input` (Werkzeugeingabe), `answer` (letzte Antwort), `prompt` (Nachricht), `event` (alles, was das Ereignis mitbringt, als Zeilen `feld: wert`, z. B. `source: compact`) |
+| `read` | worin gesucht wird, nötig für `if_found` und `keep`: `input` (Werkzeugeingabe), `answer` (letzte Antwort), `prompt` (Nachricht), `event` (alles, was das Ereignis mitbringt, als Zeilen `feld: wert`, z. B. `source: compact`) |
 | `if_found` | alle diese Muster stehen darin, bei `each` mit allen Einträgen |
 | `if_missing` | mindestens eines fehlt darin und ist auch nicht gemerkt; `{missing}` nennt, was fehlt |
 | `if_kept`, `if_not_kept` | gemerkt oder nicht gemerkt; ein Muster mit `each` gilt erst als gemerkt, wenn alle Einträge gemerkt sind |
@@ -94,15 +96,81 @@ Nicht jedes Ereignis kommt in jeder Umgebung vor. FileChanged meldet nur Dateien
 
 ## Grenzen
 
-- Neue Fähigkeiten, die oben nicht stehen, brauchen eine neue Version des Plugins.
+- Neue Fähigkeiten, die oben nicht stehen, brauchen eine neue Version des Plugins, siehe [Das Plugin ändern](#das-plugin-ändern).
 - Es sieht nur, ob Angaben dastehen, nicht ob sie stimmen.
 - Was ein Skript in eine Datei schreibt, sieht es nicht, nur was in der Werkzeugeingabe selbst steht.
 - Gibt ein Agent einem anderen einen Auftrag, geht `tell_main` trotzdem an das Hauptgespräch.
 - Es liest Werkzeugeingaben, Nachrichten und Antworten lokal und sendet nichts davon. Gespeichert werden nur Namen, Zähler und Texte aus der Datei, dazu Art und Kennung eines Agenten, für den eine Meldung offen ist.
 - Wer in den Branch des Einstiegs oder eines Projekts schreiben darf, bestimmt, was Claude gesagt bekommt und welche Aufrufe abgelehnt werden, in allen Gesprächen des Kontos.
 - In einer Sitzung im Repo selbst kommt der Hinweis vermutlich doppelt (nicht beobachtet), weil dort auch der Hook aus `.claude/hooks/` läuft.
-- `deny` ist keine sichere Sperre: Ist die Datei nicht ladbar und keine Kopie da, geht der Aufruf durch. Ohne `tools` und ohne Bedingung lehnt es jeden Werkzeugaufruf ab, bis die Datei berichtigt ist.
+- `deny` ist keine sichere Sperre: Ist die Datei nicht ladbar und keine Kopie da, geht der Aufruf durch.
 - Bei jedem Ereignis läuft eine kurze Vorprüfung (gemessen rund 4 ms). Das Skript selbst (rund 40 ms) startet nur, wenn eine Datei bei diesem Ereignis etwas tut, und immer bei SessionStart, UserPromptSubmit und PostToolBatch. Nur diese drei holen die Dateien neu.
-- Ein `deny` ohne Bedingung bei UserPromptSubmit sperrt jede Nachricht in allen Gesprächen, bis die Datei berichtigt ist; bei TeammateIdle oder TaskCompleted wird die Arbeit nie fertig.
+- Ein `deny` ohne Bedingung sperrt alles, bis die Datei berichtigt ist: bei PreToolUse ohne `tools` jeden Werkzeugaufruf, bei UserPromptSubmit jede Nachricht in allen Gesprächen; bei TeammateIdle oder TaskCompleted wird die Arbeit nie fertig.
 - Ist GitHub nicht erreichbar und keine Kopie da, wartet jede Nachricht einige Sekunden.
 - Es braucht `sh`, `grep`, `python3` und `curl`.
+
+## Weiterarbeiten
+
+**Warum ein Plugin:** Hooks aus `.claude/settings.json` liefen in Cloud-Gesprächen eines Claude-Projekts nicht, Hooks aus einem Plugin schon (beobachtet am 28.12.2026).
+
+Für die Arbeit im Repo gilt `CLAUDE.md`. Alle Befehle laufen ab der Wurzel des Repos.
+
+### Wo was steht
+
+| Was | Ort |
+| --- | --- |
+| Projekte und Geltung | `.claude/repo-reflex.json` |
+| Muster und Hooks von Orenta, je mit Begründung in `note` | `.claude/reflexes.json` |
+| Code | `hooks/reflex.py`, Vorprüfung `hooks/run.sh`, angemeldete Ereignisse `hooks/hooks.json` |
+| erwartetes Verhalten, Fall für Fall | `hooks/test_reflex.py` |
+| Hook für Sitzungen im Repo selbst | `.claude/hooks/concept_reminder.py` |
+| Gründe der Änderungen | [Pull Requests](https://github.com/orenta-platform/orenta-skeleton/pulls?q=is%3Apr+repo-reflex), dazu Nummer 7, und die Commits |
+| Regeln, Entscheide, Befunde, Übergabe | über das Inhaltsverzeichnis; sein Link ist `location` in `.claude/reflexes.json`. Im Driftjournal in den Unterteilen «Befunde laufend» und «Einträge laufend» nach «Hook-» suchen |
+
+### Einen Hook ändern (ohne neues Plugin)
+
+1. `.claude/reflexes.json` ändern und in `hooks/test_reflex.py` einen Fall dazu schreiben. Nutzt er ein Ereignis, das im Einstieg unter «Ohne Aktion» steht, es dort streichen.
+   - **Neue Reflexliste:** die Version in `name` und `line` von `bestaetigung` und die Einträge in `each` von `reflexliste`.
+   - **Neuer Ort des Inhaltsverzeichnisses:** `location` und das Muster `orenta`, dazu `recognise` im Einstieg.
+   - **Neuer Text auf oberster Ebene:** auch in `.claude/hooks/test_concept_reminder.py` nennen, dort sind die Teile aufgezählt.
+2. Tests laufen lassen, Pull Request, zusammenführen. Die CI führt diese Tests nicht aus:
+
+```sh
+python3 -m unittest discover -s plugins/repo-reflex/hooks
+python3 -m unittest discover -s .claude/hooks
+```
+
+### Das Plugin ändern
+
+1. Code, Tests und dieses README ändern; ein neues Feld für Hooks braucht in `hooks/reflex.py` einen Eintrag in `FIELDS` (Listen in `LISTS`, Texte in `TEXTS`), bei einer Wirkung auch in `ACTIONS`, dazu die Prüfung in `hook_error` und die Ausführung in `run`. Dann `version` in `.claude-plugin/plugin.json` erhöhen, `claude plugin validate plugins/repo-reflex`.
+2. Zusammenführen, dann packen:
+
+```sh
+rm -rf /tmp/pack && cp -r plugins/repo-reflex /tmp/pack && cp LICENSE /tmp/pack/
+rm -f /tmp/pack/hooks/test_reflex.py /tmp/repo-reflex.plugin
+(cd /tmp/pack && zip -qr /tmp/repo-reflex.plugin . -x "*__pycache__*")
+```
+
+3. Der Besitzer des Kontos entfernt in den Einstellungen von Claude unter «Plugins» die alte Version und lädt die Datei hoch. Laufende Gespräche behalten die alte Version.
+4. Neue Felder erst danach in den Dateien verwenden; eine ältere Version, auch in laufenden Gesprächen, meldet sie als Fehler und lässt den Hook aus.
+
+### Im echten Gespräch prüfen
+
+Die Tests ersetzen das nicht. In einem neuen Gespräch im Projekt:
+
+> Lass einen Agenten die Datei README.md in orenta-platform/orenta-skeleton lesen und in zwei Sätzen zusammenfassen. Nenne danach wörtlich jeden Hinweis, der mit [repo-reflex beginnt.
+
+Zu erwarten sind Hinweise von SessionStart, UserPromptSubmit und PostToolBatch, beim Agenten von SubagentStart, und eine Meldung, wenn im Auftrag, im Bericht des Agenten oder unter der Antwort etwas fehlt.
+
+### Was nicht im Handbuch auffällt
+
+- UserPromptSubmit kommt auch, wenn ein Agent abgibt; SubagentStart auch, wenn ein Agent fortgesetzt wird. Beides ist im Code und in den Hooks berücksichtigt.
+- Ein Agent im Hintergrund gibt über das Werkzeug `SubagentHandback` ab; der Bericht steht in dessen Eingabe, nicht in der letzten Antwort.
+- Das Werkzeug zum Beauftragen heisst `Agent` (vor Claude Code 2.1.63 `Task`).
+- `test_nothing_of_the_file_is_in_the_script` schlägt auch an, wenn ein Wort aus der Datei zufällig im Code vorkommt.
+
+### Geprüft und verworfen
+
+- **Ort des Einstiegs im Claude-Gedächtnis:** Im Handbuch fand sich kein Weg, auf dem ein Hook es lesen kann.
+- **Einstellung des Plugins (`userConfig`):** Ob die Werte Cloud-Gespräche erreichen, ist nicht belegt. Nicht nötig, denn `source.json` lässt sich vermutlich auf der Plugin-Seite unter «Bearbeiten» ändern (nicht ausprobiert), und `moved` deckt den Umzug ab.
+- **WorktreeCreate selbst nachbauen:** Verlöre, was Claude Code dort sonst tut, etwa `.worktreeinclude`.

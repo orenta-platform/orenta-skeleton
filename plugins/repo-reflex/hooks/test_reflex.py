@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -14,7 +15,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "reflex.py"
 CONFIG = HERE.parents[2] / ".claude" / "reflexes.json"
-MARKER = "https://claude.ai/artifact/5Z7jQspkE4bCYSw2SrcE91"
+DATA = json.loads(CONFIG.read_text(encoding="utf-8"))
+MARKER = DATA["location"]
+RULES = DATA["patterns"]["reflexliste"]["each"]  # from the file, so that a new list needs no change here
 STEP = "Schritt 1 | 10:00:00 | erreicht | R102 | keiner | Abstand: keiner | offen: nichts"
 SECRET = "DO-NOT-STORE-7f3a"
 
@@ -123,6 +126,9 @@ class ReflexTest(unittest.TestCase):
         return "{} | 3 Schritte | Reflexliste {} | ausgelöst R80 | trifft nicht zu {}".format(
             line[0], line[2], ", ".join(patterns["reflexliste"]["each"]))
 
+    def without(self, rule):
+        return re.sub(r"(?<!\w){}(?!\w)".format(re.escape(rule)), "x", self.confirmed())
+
     def report(self, message, **agent):
         self.assertEqual("", self.run_hook("PreToolUse", tool_name="SubagentHandback",
                                            tool_input={"message": message}, **(agent or self.AGENT)))
@@ -139,8 +145,9 @@ class ReflexTest(unittest.TestCase):
         self.report("fertig")
         self.run_hook("SubagentStop", last_assistant_message="", **self.AGENT)
         text = self.run_hook("UserPromptSubmit")
-        for part in ("general-purpose a1", "Schrittzeile", "Bestätigung", "R33", "(+15)"):
+        for part in ("general-purpose a1", "Schrittzeile", "Bestätigung", RULES[0]):
             self.assertIn(part, text)
+        self.assertEqual(len(RULES) > 8, "(+{})".format(len(RULES) - 8) in text)
         self.assertNotIn("a1", self.run_hook("UserPromptSubmit"))
 
     def test_complete_report_is_silent(self):
@@ -160,10 +167,10 @@ class ReflexTest(unittest.TestCase):
 
     def test_missing_entries_are_named(self):
         self.batch({"url": MARKER}, **self.AGENT)
-        self.report(STEP + "\n" + self.confirmed().replace("R119", "R1190"))
+        self.report(STEP + "\n" + self.without(RULES[-1]))
         text = self.run_hook("UserPromptSubmit")
-        self.assertIn("R119.", text)
-        self.assertNotIn("R33", text)
+        self.assertIn(RULES[-1] + ".", text)
+        self.assertNotIn(RULES[0] + ",", text)
         self.assertNotIn("Bestätigung", text)
 
     def test_many_reports_at_once_are_all_told(self):
@@ -351,14 +358,14 @@ class ReflexTest(unittest.TestCase):
     def test_unread_notice_survives_new_work_unchanged(self):
         rules = json.loads(CONFIG.read_text(encoding="utf-8"))["patterns"]["reflexliste"]["each"]
         self.batch({"url": MARKER}, **self.AGENT)
-        self.report(STEP + "\n" + self.confirmed().replace(rules[-1], "x"))
+        self.report(STEP + "\n" + self.without(rules[-1]))
         self.run_hook("SubagentStart", **self.AGENT)
         self.batch({"command": "ls"}, **self.AGENT)
         self.report(STEP + "\n" + self.confirmed())
         text = self.run_hook("UserPromptSubmit")
         self.assertEqual(1, text.count("hat abgegeben"))
-        self.assertIn(rules[-1], text)
-        self.assertNotIn(rules[0], text)
+        self.assertIn(rules[-1] + ".", text)
+        self.assertNotIn(rules[0] + ",", text)
 
     def test_agent_sees_what_the_main_conversation_kept(self):
         self.serve({"patterns": {"p": {"name": "P", "line": ["xyz"]}}, "hooks": [

@@ -121,6 +121,7 @@ Für die Arbeit im Repo gilt `CLAUDE.md`. Alle Befehle laufen ab der Wurzel des 
 | --- | --- |
 | Projekte und Geltung | `.claude/repo-reflex.json` |
 | Muster und Hooks von Orenta, je mit Begründung in `note` | `.claude/reflexes.json` |
+| Erzeugen der Muster, die Formen des Konzepts erkennen | `.claude/scripts/generate_patterns.py` |
 | Code | `hooks/reflex.py`, Vorprüfung `hooks/run.sh`, angemeldete Ereignisse `hooks/hooks.json` |
 | erwartetes Verhalten, Fall für Fall | `hooks/test_reflex.py` |
 | Hook für Sitzungen im Repo selbst | `.claude/hooks/concept_reminder.py` |
@@ -130,7 +131,7 @@ Für die Arbeit im Repo gilt `CLAUDE.md`. Alle Befehle laufen ab der Wurzel des 
 ### Einen Hook ändern (ohne neues Plugin)
 
 1. `.claude/reflexes.json` ändern und in `hooks/test_reflex.py` einen Fall dazu schreiben. Nutzt er ein Ereignis, das im Einstieg unter «Ohne Aktion» steht, es dort streichen.
-   - **Neue Reflexliste:** die Version in `name` und `line` von `bestaetigung`, gleich darunter bei `reflexe_feld` die Zahl der Einträge («52 von 52 abgeglichen»), dazu die Regeln in `each` von `reflexliste`. Die Zahl zählt Einträge, `each` nennt Regeln; eine Regel kann mehrere Einträge haben.
+   - **Neue Reflexliste:** nichts von Hand, siehe [Formen neu erzeugen](#formen-neu-erzeugen); ebenso bei einer neuen Form in den Vorlagen.
    - **Neuer Ort eines Journals:** Kennung und Link in `any` von `zeitjournal` oder `driftjournal`.
    - **Neuer Ort des Inhaltsverzeichnisses:** `location` und das Muster `orenta`, dazu `recognise` im Einstieg.
    - **Neuer Text auf oberster Ebene:** auch in `.claude/hooks/test_concept_reminder.py` nennen, dort sind die Teile aufgezählt.
@@ -139,16 +140,22 @@ Für die Arbeit im Repo gilt `CLAUDE.md`. Alle Befehle laufen ab der Wurzel des 
 ```sh
 python3 -m unittest discover -s plugins/repo-reflex/hooks
 python3 -m unittest discover -s .claude/hooks
+python3 -m unittest discover -s .claude/scripts
 ```
 
-### Felder in der Schrittzeile des Hauptgesprächs
+### Formen neu erzeugen
 
-Diese Form erkennen die Hooks von Orenta an den Mustern `reflexe_feld` und `journale_feld`; der Name des Felds darf fett sein. Fehlt ein Feld, kommt am Ende der Antwort eine Meldung. Diese Tabelle zieht ins Konzept um, Teil «Vorlagen», sobald der Eigentümer den Text dort angenommen hat; dann steht hier nur noch der Verweis.
+Welche Form Schrittzeile, Bestätigung und die Felder unter einer Antwort haben, steht nur im Konzept, Teil «Vorlagen»; Version und Einträge der Reflexliste stehen nur an deren Ort. Zu beiden führt das Inhaltsverzeichnis. Die Muster dazu in `.claude/reflexes.json` sind eine erzeugte Ansicht: `ansicht` nennt sie, ihre Quellen und die Fassung. Von Hand ändert man sie nie, ein Test meldet das.
 
-| Feld | Form |
-| --- | --- |
-| Abgleich (R102) | `Reflexe: ‹Zahl› von ‹Zahl› abgeglichen, ‹n› ausgelöst, Spur in ‹Ort›`, ‹Zahl› ist die der Einträge der geltenden Reflexliste; dazu die Urteile seit der letzten Nachricht in einer Werkzeugeingabe |
-| Journale (R101) | `Journale: ‹Nummern, z. B. M29-1›`, `Journale: Auftrag ‹Nummer›` oder `Journale: Arbeit läuft noch` |
+Nach jeder neuen Fassung der Vorlagen oder der Reflexliste beide als Markdown exportieren (das Konzept ganz, von der Reflexliste ihren Teil) und:
+
+```sh
+python3 .claude/scripts/generate_patterns.py --konzept KONZEPT.md --reflexliste REFLEXLISTE.md
+```
+
+- `--antwort DATEI` gibt eine vorläufige Quelle für die Vorlage «Antwort des Hauptgesprächs», solange sie nicht im Konzept steht. Danach verweigert das Skript sie.
+- `--check` ändert nichts und meldet, ob die Datei den Quellen entspricht. Ohne Export merkt kein Test, dass sich eine Quelle geändert hat; die Dokumente sind nicht öffentlich lesbar.
+- Findet das Skript eine Form nicht mehr, bricht es ab und ändert nichts.
 
 ### Das Plugin ändern
 

@@ -67,7 +67,7 @@ class ConceptReminderTest(unittest.TestCase):
 
     def test_repository_file_is_complete(self):
         data = json.loads((HOOKS.parent / "reflexes.json").read_text(encoding="utf-8"))
-        self.assertEqual({"location", "text", "events", "abgabe", "patterns", "hooks"}, set(data))
+        self.assertEqual({"location", "text", "ansicht", "events", "abgabe", "patterns", "hooks"}, set(data))
         self.assertEqual(list(EVENTS), data["events"])
         self.assertIn("{location}", data["text"])
 

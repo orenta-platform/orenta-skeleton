@@ -153,7 +153,6 @@ Nach jeder neuen Fassung der Vorlagen oder der Reflexliste beide als Markdown ex
 python3 .claude/scripts/generate_patterns.py --konzept KONZEPT.md --reflexliste REFLEXLISTE.md
 ```
 
-- `--antwort DATEI` gibt eine vorläufige Quelle für die Vorlage «Antwort des Hauptgesprächs», solange sie nicht im Konzept steht. Danach verweigert das Skript sie.
 - `--check` ändert nichts und meldet, ob die Datei den Quellen entspricht. Ohne Export merkt kein Test, dass sich eine Quelle geändert hat; die Dokumente sind nicht öffentlich lesbar.
 - Findet das Skript eine Form nicht mehr, bricht es ab und ändert nichts.
 

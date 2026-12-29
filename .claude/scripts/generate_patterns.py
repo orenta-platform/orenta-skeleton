@@ -4,9 +4,8 @@ The forms have one place, the templates of the concept; the entries of the refle
 both from exported Markdown files and writes the patterns from them, so that nobody keeps a second copy by hand. What
 it writes is a view. The text "ansicht" in the file names the sources and carries a checksum of the patterns.
 
-  python3 .claude/scripts/generate_patterns.py --konzept FILE --reflexliste FILE [--antwort FILE] [--check]
+  python3 .claude/scripts/generate_patterns.py --konzept FILE --reflexliste FILE [--check]
 
---antwort is a provisional source for the section ANSWER as long as the concept does not have it.
 --check writes nothing and fails if the file is not what the sources give.
 
 What is decided here is only how strictly a form is recognised, for example that the name of a field may be bold.
@@ -39,9 +38,9 @@ def need(value, what):
 
 
 def section(text, title):
-    """Return the form (the code block) below the heading that starts with this title, or an empty string."""
+    """Return the form (the code block) below the heading that starts with this title."""
     match = re.search(r"^## {}\b[^\n]*\n+```\n(.*?)\n```".format(re.escape(title)), text, re.M | re.S)
-    return match[1] if match else ""
+    return need(match, "Vorlage «{}»".format(title))[1]
 
 
 def cells(line):
@@ -95,14 +94,10 @@ def read_list(text):
     return version, len(entries), sorted(set(entries), key=lambda rule: int(rule[1:]))
 
 
-def generate(concept, reflex_list, answer=""):
+def generate(concept, reflex_list):
     """Return the patterns and the text that says where they come from."""
     edition = need(re.search(r"^Geltende Fassung: (\S+)", concept, re.M), "Geltende Fassung des Konzepts")[1]
-    result = need(section(concept, RESULT), "Vorlage «{}»".format(RESULT))
-    own = section(concept, ANSWER)
-    if own and answer:
-        raise SourceError("Das Konzept hat die Vorlage «{}» schon; --antwort weglassen".format(ANSWER))
-    reply = need(own or section(answer, ANSWER), "Vorlage «{}», sonst --antwort angeben".format(ANSWER))
+    result, reply = section(concept, RESULT), section(concept, ANSWER)
     version, count, rules = read_list(reflex_list)
 
     heading = need(re.search(r"^## (\S+)\n(?=\S+ ‹n› \| )", result, re.M), "Überschrift über der Schrittzeile")[1]
@@ -144,10 +139,8 @@ def generate(concept, reflex_list, answer=""):
         "reflexliste": {"name": "Abgleich der Reflexliste zu", "note": note, "any": states, "each": rules},
     }
     view = ("Erzeugt von .claude/scripts/generate_patterns.py, nicht von Hand ändern: die Muster {}. Sie sind eine "
-            "Ansicht und kein eigener Ort (R47). Quellen: Konzept {}, Teil «Vorlagen», «{}»; «{}» {}; Reflexliste {} "
-            "mit {} Einträgen.").format(
-                ", ".join(patterns), edition, RESULT, ANSWER,
-                "ebenda" if own else "aus einer vorläufigen Quelle, noch nicht im Konzept", version, count)
+            "Ansicht und kein eigener Ort (R47). Quellen: Konzept {}, Teil «Vorlagen», «{}» und «{}»; Reflexliste {} "
+            "mit {} Einträgen.").format(", ".join(patterns), edition, RESULT, ANSWER, version, count)
     return patterns, view + SUM + checksum(patterns, view)
 
 
@@ -172,13 +165,11 @@ def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--konzept", required=True, type=Path)
     parser.add_argument("--reflexliste", required=True, type=Path)
-    parser.add_argument("--antwort", type=Path)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--target", type=Path, default=TARGET, help=argparse.SUPPRESS)
     given = parser.parse_args(arguments)
     try:
-        sources = [path.read_text(encoding="utf-8") if path else ""
-                   for path in (given.konzept, given.reflexliste, given.antwort)]
+        sources = [path.read_text(encoding="utf-8") for path in (given.konzept, given.reflexliste)]
         old = given.target.read_text(encoding="utf-8")
         new = put(old, *generate(*sources))
     except (OSError, ValueError, SourceError) as error:

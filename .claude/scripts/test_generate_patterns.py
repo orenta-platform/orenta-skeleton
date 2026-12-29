@@ -28,8 +28,8 @@ Etappe ‹n› | ‹hh.mm.ss› | ‹was› | berührt: ‹Nummern›
 Gelesen und geprüft | ‹n› Etappen | Liste ‹Version› | getan ‹…› | nicht getan ‹…› | entfällt ‹…› | Fehler: ‹n›
 Spur | ‹Beginn›
 ```
-"""
-ANSWER = """## Antwort des Hauptgesprächs (R1)
+
+## Antwort des Hauptgesprächs (R1)
 
 ```
 ‹Antwort›
@@ -52,12 +52,11 @@ class GeneratePatternsTest(unittest.TestCase):
         self.target = self.root / "reflexes.json"
         self.target.write_text(script.TARGET.read_text(encoding="utf-8"), encoding="utf-8")
 
-    def call(self, *more, concept=CONCEPT, reflex_list=LIST, answer=ANSWER):
+    def call(self, *more, concept=CONCEPT, reflex_list=LIST):
         arguments = ["--target", str(self.target), *more]
-        for name, text in (("konzept", concept), ("reflexliste", reflex_list), ("antwort", answer)):
-            if text:
-                (self.root / name).write_text(text, encoding="utf-8")
-                arguments += ["--" + name, str(self.root / name)]
+        for name, text in (("konzept", concept), ("reflexliste", reflex_list)):
+            (self.root / name).write_text(text, encoding="utf-8")
+            arguments += ["--" + name, str(self.root / name)]
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors:
             code = script.main(arguments)
         self.errors = errors.getvalue()
@@ -74,7 +73,7 @@ class GeneratePatternsTest(unittest.TestCase):
                          "geändert, ohne neu zu erzeugen; siehe README von repo-reflex, «Formen neu erzeugen»")
 
     def test_forms_come_from_the_sources(self):
-        patterns, view = script.generate(CONCEPT, LIST, ANSWER)
+        patterns, view = script.generate(CONCEPT, LIST)
         for pattern in patterns.values():
             pattern.pop("note")
         self.assertEqual({"name": "Schrittzeile", "line": ["Etappe", " | "], "any": [".", "$(date"],
@@ -91,14 +90,14 @@ class GeneratePatternsTest(unittest.TestCase):
             self.assertIn(form, forms)
         self.assertEqual((["getan", "entfällt"], ["R9", "R10"]),
                          (patterns["reflexliste"]["any"], patterns["reflexliste"]["each"]))
-        for part in ("Konzept 9.9", "1.1.2030-7 mit 3 Einträgen", "vorläufigen Quelle"):
+        for part in ("Konzept 9.9", "1.1.2030-7 mit 3 Einträgen"):
             self.assertIn(part, view)
 
     def test_only_the_generated_lines_change_and_the_plugin_reads_them(self):
         before = json.loads(self.target.read_text(encoding="utf-8"))
         self.assertEqual(0, self.call())
         after = json.loads(self.target.read_text(encoding="utf-8"))
-        generated = script.generate(CONCEPT, LIST, ANSWER)[0]
+        generated = script.generate(CONCEPT, LIST)[0]
         for name, pattern in after["patterns"].items():
             self.assertEqual(generated.get(name, before["patterns"][name]), pattern)
         self.assertEqual({**before, "patterns": 0, "ansicht": 0}, {**after, "patterns": 0, "ansicht": 0})
@@ -112,21 +111,16 @@ class GeneratePatternsTest(unittest.TestCase):
         self.assertEqual(0, self.call())
         self.assertEqual(0, self.call("--check"))
         for change in ({"reflex_list": LIST + "- **R11** Fall: d\n"}, {"concept": CONCEPT.replace("Etappe ‹", "Stufe ‹")},
-                       {"answer": ANSWER.replace("folgt noch", "offen")}):
+                       {"concept": CONCEPT.replace("folgt noch", "offen")}):
             self.assertEqual(1, self.call("--check", **change), change)
-
-    def test_the_concept_itself_is_the_place_as_soon_as_it_has_the_form(self):
-        self.assertEqual(0, self.call(concept=CONCEPT + ANSWER, answer=""))
-        self.assertNotIn("vorläufig", json.loads(self.target.read_text(encoding="utf-8"))["ansicht"])
-        self.assertEqual(2, self.call(concept=CONCEPT + ANSWER))  # two places for one form
-        self.assertIn("--antwort weglassen", self.errors)
 
     def test_unusable_sources_change_nothing(self):
         before = self.target.read_text(encoding="utf-8")
-        for change in ({"answer": ""}, {"concept": "x"}, {"concept": CONCEPT.replace("Geltende", "Alte")},
+        for change in ({"concept": CONCEPT.split("## Antwort")[0]}, {"concept": "x"}, {"concept": CONCEPT.replace("Geltende", "Alte")},
                        {"concept": CONCEPT.replace("hh.mm.ss", "Zeit")}, {"concept": CONCEPT.replace("‹Version›", "1")},
                        {"reflex_list": "x"}, {"reflex_list": LIST.split("\n")[0]},
-                       {"answer": ANSWER.replace("‹n› von ‹n›", "alle")}, {"answer": ANSWER.replace("«", "").replace("»", "")}):
+                       {"concept": CONCEPT.replace("‹n› von ‹n›", "alle")},
+                       {"concept": CONCEPT.replace("«Blatt ‹Nummer›»", "x").replace("«folgt noch»", "x")}):
             self.assertEqual(2, self.call(**change), change)
             self.assertIn("Fehler:", self.errors)
         self.target.write_text(before.replace('"ansicht"', '"x"'), encoding="utf-8")

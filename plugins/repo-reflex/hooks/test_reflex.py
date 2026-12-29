@@ -3,6 +3,7 @@
 import json
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -490,6 +491,79 @@ class ReflexTest(unittest.TestCase):
                       a={"hooks": [{"on": ["UserPromptSubmit"], "say": "A"}]})
         self.assertEqual("[repo-reflex UserPromptSubmit] A Die Hooks von b konnten nicht geladen werden.",
                          self.run_hook("UserPromptSubmit"))
+
+    def test_no_message_is_lost_when_many_agents_report(self):
+        tells = {"hooks": [{"on": ["SubagentStop"], "who": "agent", "tell_main": "<{n} {agent} " + "x" * 400 + ">"}]}
+        self.projects(("a", "always", None), ("b", "always", None), a={"n": "A", **tells}, b={"n": "B", **tells})
+        self.run_hook("UserPromptSubmit")
+        for number in range(6):
+            self.run_hook("SubagentStop", agent_id="agent{}".format(number), agent_type="t")
+        text = "".join(self.run_hook("UserPromptSubmit") for _ in range(6))
+        self.assertEqual((12, 12), (text.count("<"), text.count(">")))
+        self.assertEqual("", self.run_hook("UserPromptSubmit"))
+
+    def test_what_is_in_use_is_not_dropped(self):
+        self.projects(("b", "recognised", ["zeichen"]), b={"hooks": [{"on": ["UserPromptSubmit"], "say": "B"}]})
+        self.assertIn("B", self.run_hook("UserPromptSubmit", prompt="zeichen"))
+        old = time.time() - 6 * 86400
+        for path in (self.root / "data" / "state").iterdir():
+            os.utime(path, (old, old))
+        self.run_hook("UserPromptSubmit")
+        self.assertTrue(all(path.stat().st_mtime > old + 1 for path in (self.root / "data" / "state").glob("*.json")))
+
+    def test_project_names_do_not_mix_with_the_list_of_projects(self):
+        self.projects(("projects", "always", None), ("b", "recognised", ["zeichen"]),
+                      projects={"hooks": [{"on": ["UserPromptSubmit"], "mark": ["b"]}]},
+                      b={"hooks": [{"on": ["UserPromptSubmit"], "say": "B"}]})
+        self.run_hook("UserPromptSubmit")
+        self.assertEqual("", self.run_hook("UserPromptSubmit"))
+
+    def test_signs_are_whole_words(self):
+        self.projects(("b", "recognised", ["o/r", "firma/"]), b={"hooks": [{"on": ["UserPromptSubmit"], "say": "B"}]})
+        self.assertEqual("", self.run_hook("UserPromptSubmit", prompt="foo/rest o/ra"))
+        self.assertIn("B", self.run_hook("UserPromptSubmit", prompt="(o/r)"))
+        self.assertIn("B", self.run_hook("UserPromptSubmit", prompt="x/firma/repo", session_id="t"))
+
+    def test_entry_can_move_without_a_new_plugin(self):
+        entry = json.loads((HERE.parent / "source.json").read_text(encoding="utf-8"))["path"].split("/")[-1]
+        self.projects()
+        place = {"repository": "o/r", "ref": "main", "path": "neu.json"}
+        (self.root / entry).write_text(json.dumps({"moved": place}))
+        self.assertIn("der neue Ort", self.run_hook("UserPromptSubmit"))
+        new = {"hooks": [{"on": ["UserPromptSubmit"], "say": "neu"}]}
+        (self.root / "neu.json").write_text(json.dumps(new))
+        self.assertEqual("[repo-reflex UserPromptSubmit] neu", self.run_hook("UserPromptSubmit"))
+        (self.root / entry).write_text(json.dumps({"moved": {"repository": "../x", "ref": "a", "path": "b"}}))
+        shutil.rmtree(self.root / "data")
+        self.assertIn("moved: repository", self.run_hook("UserPromptSubmit"))
+
+    def test_projects_only_in_the_entry(self):
+        self.projects(("a", "always", None), a={"projects": [], "moved": {"repository": "o/r", "ref": "m", "path": "x"}})
+        self.assertIn("nur im Einstieg", self.run_hook("UserPromptSubmit"))
+
+    def test_too_many_projects(self):
+        self.projects(*((str(number), "never", None) for number in range(11)))
+        self.assertIn("Nr. 11: höchstens 10", self.run_hook("UserPromptSubmit"))
+
+    def test_events_with_an_action_are_listed_and_renewed(self):
+        def listed():
+            return (self.root / "data" / "events").read_text(encoding="utf-8").split()
+        self.serve({"hooks": [{"on": ["Stop", "SessionEnd"], "count": ["n"]}, {"on": ["Setup"], "note": "x"}]})
+        self.run_hook("UserPromptSubmit")
+        self.assertEqual(["SessionEnd", "Stop"], listed())
+        self.serve({"hooks": [{"on": ["StopFailure"], "count": ["n"]}]})
+        self.run_hook("UserPromptSubmit")
+        self.assertEqual(["StopFailure"], listed())
+        gate = (SCRIPT.parent / "run.sh").read_text(encoding="utf-8")
+        self.assertIn("SessionStart | UserPromptSubmit | PostToolBatch)", gate)
+        fake = self.root / "python3"  # shows whether the gate starts the script
+        fake.write_text("#!/bin/sh\necho started\n")
+        fake.chmod(0o755)
+        env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(self.root / "data"),
+                   PATH="{}:{}".format(self.root, os.environ["PATH"]))
+        for event, starts in (("Stop", ""), ("StopFailure", "started\n"), ("PostToolBatch", "started\n")):
+            self.assertEqual(starts, subprocess.run(["sh", str(SCRIPT.parent / "run.sh"), event], env=env, text=True,
+                                                    input="{}", capture_output=True).stdout, event)
 
     def test_mistakes_in_projects_are_named(self):
         good = {"name": "a", "repository": "o/r", "ref": "main", "path": "f", "active": "never"}

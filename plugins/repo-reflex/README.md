@@ -25,8 +25,12 @@ Beim Installieren warnt Claude trotzdem, das Plugin könne Code ausführen. Das 
 | `name` | Name des Projekts; jedes Projekt merkt und zählt für sich |
 | `repository`, `ref`, `path` | wo die Datei des Projekts liegt |
 | `active` | `always`: in jedem Gespräch, auch ausserhalb des Projekts; `recognised`: erst wenn das Projekt im Gespräch erkannt ist; `never`: nie |
-| `recognise` | Texte, an denen das Projekt erkannt wird: im Arbeitsordner, in einer Nachricht oder in einer Werkzeugeingabe. Danach gilt es für das ganze Gespräch |
+| `recognise` | Texte, an denen das Projekt erkannt wird: im Arbeitsordner, in einer Nachricht oder in einer Werkzeugeingabe |
 | `note` | Notiz, ohne Wirkung |
+
+Gesucht wird nach ganzen Wörtern, ohne Gross- und Kleinschreibung. Erkannt bleibt ein Projekt, bis das Gespräch 7 Tage lang ruht.
+
+**Umzug des Einstiegs ohne neues Plugin:** Am alten Ort bleibt eine Datei mit `{"moved": {"repository": "besitzer/repo", "ref": "main", "path": "neuer/ort.json"}}` stehen. Das Plugin liest dann den Einstieg am neuen Ort; das geht einmal, nicht mehrfach hintereinander.
 
 Höchstens 10 Projekte. Der Einstieg kann selbst `patterns` und `hooks` haben; diese gelten in jedem Gespräch.
 
@@ -80,7 +84,7 @@ Merken und zählen geht überall. Was die Ereignisse bedeuten, steht im [Handbuc
 
 Bei WorktreeCreate und WorktreeRemove geht nur das. Schon ein angemeldeter Hook ersetzt dort, was sonst git tut; einer, der nichts tut, verhindert das Anlegen oder Aufräumen. Das Plugin meldet sich für diese zwei darum nicht an.
 
-Nicht jedes Ereignis kommt in jeder Umgebung vor. FileChanged meldet nur Dateien, die ein anderer Hook zum Beobachten angemeldet hat. Bei ConfigChange zeigt Claude den Grund einer Ablehnung nicht an.
+Nicht jedes Ereignis kommt in jeder Umgebung vor. FileChanged meldet nur Dateien, die ein anderer Hook zum Beobachten angemeldet hat. Bei ConfigChange, Elicitation und ElicitationResult zeigt Claude den Grund einer Ablehnung nicht an. Was `tell_main` bei SessionEnd hinterlässt, kommt nur an, wenn dasselbe Gespräch weitergeht.
 
 ### Beispiel
 
@@ -100,4 +104,5 @@ Nicht jedes Ereignis kommt in jeder Umgebung vor. FileChanged meldet nur Dateien
 - `deny` ist keine sichere Sperre: Ist die Datei nicht ladbar und keine Kopie da, geht der Aufruf durch. Ohne `tools` und ohne Bedingung lehnt es jeden Werkzeugaufruf ab, bis die Datei berichtigt ist.
 - Bei jedem Ereignis läuft eine kurze Vorprüfung (gemessen rund 4 ms). Das Skript selbst (rund 40 ms) startet nur, wenn eine Datei bei diesem Ereignis etwas tut, und immer bei SessionStart, UserPromptSubmit und PostToolBatch. Nur diese drei holen die Dateien neu.
 - Ein `deny` ohne Bedingung bei UserPromptSubmit sperrt jede Nachricht in allen Gesprächen, bis die Datei berichtigt ist; bei TeammateIdle oder TaskCompleted wird die Arbeit nie fertig.
+- Ist GitHub nicht erreichbar und keine Kopie da, wartet jede Nachricht einige Sekunden.
 - Es braucht `sh`, `grep`, `python3` und `curl`.

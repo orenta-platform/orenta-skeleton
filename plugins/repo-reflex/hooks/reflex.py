@@ -3,7 +3,7 @@
 This script only knows how to look, remember, count and speak. source.json names one entry file. It says in which
 projects the plugin works and where their files are; those say which hooks there are, what they look for and what they
 say. All these files are data: they are parsed as JSON and never executed, and nothing in them can start a program or
-name a file on this machine. The only address they can lead to is another file on GitHub. See README.md for the fields.
+name a file on this machine. The only address they can lead to is another such file on GitHub. See README.md for the fields.
 
 It reads the event from stdin. Between the calls it keeps, per session and per agent, only names, counters and
 strings that come from the file, never the content of a message or a tool call. The exit code is always 0.
@@ -151,7 +151,7 @@ def project_error(project):
 def parse(raw):
     """Return texts, patterns, usable hooks and what could not be understood. Raise if it is no such file."""
     data = json.loads(raw)
-    hooks_given = data.get("hooks", [] if "projects" in data else None)
+    hooks_given = data.get("hooks", [] if "projects" in data or "moved" in data else None)
     if not isinstance(hooks_given, list) or not isinstance(data.get("projects", []), list) or not isinstance(data.get("patterns", {}), dict):
         raise ValueError("hooks or patterns")
     errors, patterns, hooks = [], {}, []
@@ -171,7 +171,7 @@ def parse(raw):
     if loose and not errors:
         errors.append("nirgends gemerkt oder gezählt: " + ", ".join(loose))
     unknown = [key for key, value in data.items() if not isinstance(value, str)
-               and key not in ("patterns", "hooks", "events", "projects")]
+               and key not in ("patterns", "hooks", "events", "projects", "moved")]
     if unknown:
         errors.append("unbekannter Teil " + ", ".join(unknown))
     texts = {key: value for key, value in data.items() if isinstance(value, str)}
@@ -186,7 +186,14 @@ def parse(raw):
             errors.append("projects, Nr. {}: {}".format(number, error))
         else:
             projects.append(project)
-    return {"texts": texts, "patterns": patterns, "hooks": hooks, "errors": errors, "projects": projects}
+    moved = data.get("moved")
+    if moved is not None:
+        try:
+            address(moved)
+        except Exception:
+            moved = errors.append("moved: repository, ref oder path fehlt oder ist ungültig")
+    return {"texts": texts, "patterns": patterns, "hooks": hooks, "errors": errors, "projects": projects,
+            "moved": moved}
 
 
 def write(path, content):
@@ -238,6 +245,14 @@ def load_all(event):
     entry = load(address(json.loads((ROOT / "source.json").read_text(encoding="utf-8"))), event)
     if entry is None:
         return None
+    if entry["moved"]:  # a signpost at the old place, so that a move needs no new plugin
+        moved = load(address(entry["moved"]), event, "-moved")
+        if moved is None:
+            entry["errors"].append("der neue Ort des Einstiegs (moved) ist nicht ladbar")
+        else:
+            entry = moved
+            if entry["moved"]:
+                entry["errors"].append("moved: höchstens ein Umzug nacheinander")
     projects = [project for project in entry["projects"] if project["active"] != "never"]
     with ThreadPoolExecutor(MAX_PROJECTS) as pool:
         files = list(pool.map(lambda project: load(address(project), event, "-" + digest(address(project))), projects))
@@ -255,16 +270,21 @@ def load_all(event):
     return result
 
 
+def whole(sign):
+    """Return a pattern that does not find the sign as a part of a longer word."""
+    return (r"(?<!\w)" if re.match(r"\w", sign) else "") + re.escape(sign) + (r"(?!\w)" if re.search(r"\w$", sign) else "")
+
+
 def is_active(project, session, payload):
     """Tell whether a project takes part in this conversation; once recognised, it stays so."""
     if project["active"] == "always":
         return True
-    memory = Memory("{}\nprojects".format(session))
+    memory = Memory("recognised projects", session)
     if project["name"] not in memory.kept:
         texts = [payload.get("cwd"), payload.get("prompt")]
         texts += [text for call in tool_calls(payload) for text in leaves(call.get("tool_input"))]
         seen = "\n".join(text for text in texts if isinstance(text, str)).casefold()
-        if not any(sign.casefold() in seen for sign in project["recognise"]):
+        if not any(re.search(whole(sign.casefold()), seen) for sign in project["recognise"]):
             return False
         memory.kept.add(project["name"])
         memory.save()
@@ -357,7 +377,7 @@ def missing(names, patterns, have):
 # --- remembering ------------------------------------------------------------------------------------------------
 
 def digest(*parts):
-    return hashlib.sha256("\n".join(str(part) for part in parts).encode()).hexdigest()[:32]
+    return hashlib.sha256(json.dumps([str(part) for part in parts]).encode()).hexdigest()[:32]
 
 
 class Memory:
@@ -368,6 +388,8 @@ class Memory:
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
             self.kept, self.counters = set(saved["kept"]), dict(saved["counters"])
+            if time.time() - self.path.stat().st_mtime > 86400:
+                os.utime(self.path)  # still in use, see drop_old_states
         except Exception:
             self.kept, self.counters = set(), {}
         self.before = self.content()
@@ -507,8 +529,8 @@ def take_notices(session, data, room):
                     path.unlink()
                     continue
                 values["missing"] = "; ".join(absent)
-            text = fill(notice["text"], values, data["texts"])
-            if result and len(text) + 1 > room:
+            text = fill(notice["text"], values, data["texts"])[:MAX_TEXT - 1]
+            if len(text) + 1 > room:
                 break
             path.unlink()
             result.append(text)
@@ -520,7 +542,7 @@ def take_notices(session, data, room):
 
 def answer(event, text, denied=""):
     """Print what Claude Code expects at this event, or nothing."""
-    text = "[repo-reflex {}] {}".format(event, text[:MAX_TEXT]) if text else ""
+    text = "[repo-reflex {}] {}".format(event, text) if text else ""
     denied = "[repo-reflex] " + denied[:MAX_TEXT] if denied else ""
     if event == "PreCompact" and text and not denied:
         print(text)  # plain text here is an instruction for the summary
@@ -558,7 +580,7 @@ def main():
             answer(event, "Die Hooks aus dem Repo konnten nicht geladen werden (Ort: source.json im Plugin).")
         return
     listens = event in DELIVER and not payload.get("agent_id")
-    said, denied = [], ""
+    said, notices, denied = [], [], ""
     with Lock():
         if event == "SessionStart":
             drop_old_states()
@@ -574,14 +596,16 @@ def main():
             own = dict(payload, session_id="{}\n{}".format(session, name) if name else session)
             more, no = run(event, own, data)
             said, denied = said + more, denied or no
+            if name and (data["projects"] or data["moved"]):
+                data["errors"].append("projects und moved gehen nur im Einstieg")
             if event in FRESH and data["errors"]:
                 said.append("Nicht verstanden in der Datei im Repo{}: {}.".format(
                     " ({})".format(name) if name else "", "; ".join(data["errors"][:5])))
             if listens:
-                said += take_notices(own["session_id"], data, MAX_TEXT - len(" ".join(said)) - 1)
+                notices += take_notices(own["session_id"], data, MAX_TEXT - sum(len(text) + 1 for text in notices))
     if payload.get("stop_hook_active"):
         said = []  # it was said already; never keep Claude going a second time
-    answer(event, " ".join(said), denied)
+    answer(event, " ".join([" ".join(said)[:MAX_TEXT], *notices]).strip(), denied)
 
 
 if __name__ == "__main__":

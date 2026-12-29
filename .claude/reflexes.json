@@ -4,12 +4,15 @@
   "abgabe": "Der Agent {agent} hat abgegeben. In seinem Bericht und in dem, was er geschrieben hat, fehlt: {missing}. Prüfe seine Spur, bevor du das Ergebnis verwendest.",
   "events": ["SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolBatch"],
   "patterns": {
+    "auftrag_reflexliste": {"name": "Reflexliste", "any": ["Reflexliste"]},
+    "auftrag_schrittzeile": {"name": "Schrittzeile", "any": ["Schrittzeile", "Schrittpflicht"]},
     "orenta": {"name": "Arbeit an Orenta", "any": ["5Z7jQspkE4bCYSw2SrcE91", "orenta-platform/"]},
     "schrittzeile": {"name": "Schrittzeile", "line": ["Schritt", " | "], "any": [":", "$(date"], "not": ["Anwendung bestätigt", "Schritte:"]},
     "bestaetigung": {"name": "Bestätigung mit der geltenden Reflexliste 25.12.2026-1", "line": ["Anwendung bestätigt", " | ", "25.12.2026-1"]},
     "reflexliste": {"name": "Abgleich der Reflexliste zu", "any": ["ausgelöst", "nachgeholt", "trifft nicht zu"], "each": ["R33", "R42", "R47", "R53", "R60", "R63", "R65", "R71", "R72", "R73", "R76", "R79", "R80", "R83", "R85", "R87", "R93", "R97", "R99", "R102", "R106", "R118", "R119"]}
   },
   "hooks": [
+    {"note": "Auftrag an einen Agenten: melden, was er später bei der Abgabe braucht; keine Sperre (Entscheid Eigentümer 29.12.2026, 14:25; R102 Teil 2)", "on": ["PreToolUse"], "tools": ["Agent"], "read": "input", "if_kept": ["orenta"], "if_missing": ["auftrag_schrittzeile", "auftrag_reflexliste"], "say": "Im Auftrag an den Agenten ist nicht genannt: {missing}. Steht es nicht in einer Datei, die er liest, reiche es ihm nach, falls er noch arbeitet, oder prüfe bei der Abgabe darauf. Inhaltsverzeichnis: {location}."},
     {"note": "Ort des Inhaltsverzeichnisses vorlegen (R121)", "on": ["SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolBatch"], "say": "{text}"},
     {"note": "Ab hier geht es in dieser Sitzung um Orenta", "on": ["PostToolBatch"], "read": "input", "keep": ["orenta"]},
     {"note": "Schrittzeile unter jeder Antwort", "on": ["Stop"], "who": "main", "read": "answer", "if_kept": ["orenta"], "if_missing": ["schrittzeile"], "say": "Unter der Antwort fehlt: {missing}. Hole es jetzt nach und gib nur die Ergänzung aus, nicht die ganze Antwort nochmals. Was du nicht mehr belegen kannst, kennzeichnest du als nachgetragen oder geschätzt. Inhaltsverzeichnis: {location}."},

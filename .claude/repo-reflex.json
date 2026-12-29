@@ -1,0 +1,10 @@
+{
+  "note": "Einstieg für das Plugin repo-reflex: in welchen Projekten es arbeitet und wo deren Hooks stehen. active: always = in jedem Gespräch, recognised = erst wenn ein Text aus recognise vorkam, never = nie.",
+  "projects": [
+    {"name": "Orenta", "repository": "orenta-platform/orenta-skeleton", "ref": "main", "path": ".claude/reflexes.json", "active": "always", "recognise": ["5Z7jQspkE4bCYSw2SrcE91", "orenta-platform/"]}
+  ],
+  "hooks": [
+    {"note": "Ohne Aktion: Schon ein angemeldeter Hook ersetzt hier, was git tut (Arbeitskopie anlegen und aufräumen). Das Plugin meldet sich darum nicht an.", "on": ["WorktreeCreate", "WorktreeRemove"]},
+    {"note": "Ohne Aktion: im Moment nicht gebraucht.", "on": ["UserPromptExpansion", "PostToolUse", "PostToolUseFailure", "PostModelSwitch", "PreSkillShellCommand", "PreModelSwitch", "PermissionRequest", "TaskCreated", "TaskCompleted", "TeammateIdle", "ConfigChange", "PreCompact", "Elicitation", "ElicitationResult", "Setup", "InstructionsLoaded", "MessageDisplay", "PermissionDenied", "Notification", "StopFailure", "Interrupt", "CwdChanged", "DirectoryAdded", "FileChanged", "PostCompact", "SessionEnd"]}
+  ]
+}

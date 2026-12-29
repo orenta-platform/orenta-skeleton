@@ -435,11 +435,85 @@ class ReflexTest(unittest.TestCase):
         def gate(event):
             return subprocess.run(["sh", str(SCRIPT.parent / "run.sh"), event], env=env, text=True, check=True,
                                   input=json.dumps({"session_id": "s", "x": "y" * 200000}), capture_output=True).stdout
-        self.serve({"hooks": [{"on": ["Stop"], "say": "Ende"}, {"on": ["SessionStart"], "say": "Anfang"}]})
+        self.serve({"hooks": [{"on": ["Stop"], "say": "Ende"}, {"on": ["MessageDisplay"], "note": "ohne"}, {"on": ["SessionStart"], "say": "Anfang"}]})
         self.assertEqual("", gate("Stop"))
         self.assertIn("Anfang", gate("SessionStart"))
         self.assertIn("Ende", gate("Stop"))
         self.assertEqual("", gate("MessageDisplay"))
+
+    def projects(self, *projects, **files):
+        """Serve an entry file with these projects; each keyword is the file of one project."""
+        (self.root / "curl").write_text('#!/bin/sh\nfor url; do :; done\nexec cat "{}/${{url##*/}}"\n'.format(self.root))
+        entry = json.loads((HERE.parent / "source.json").read_text(encoding="utf-8"))["path"].split("/")[-1]
+        given = [{"name": name, "repository": "o/r", "ref": "main", "path": name, "active": active,
+                  **({"recognise": signs} if signs else {})} for name, active, signs in projects]
+        (self.root / entry).write_text(json.dumps({"projects": given}), encoding="utf-8")
+        for name, data in files.items():
+            (self.root / name).write_text(json.dumps(data), encoding="utf-8")
+
+    def test_projects_decide_where_the_hooks_work(self):
+        def speaks(text):
+            return {"hooks": [{"on": ["UserPromptSubmit"], "say": text}]}
+        self.projects(("a", "always", None), ("b", "recognised", ["zeichen-b"]), ("c", "never", None),
+                      a=speaks("A"), b=speaks("B"), c=speaks("C"))
+        self.assertEqual("[repo-reflex UserPromptSubmit] A", self.run_hook("UserPromptSubmit", prompt="hallo"))
+        self.assertEqual("[repo-reflex UserPromptSubmit] A B", self.run_hook("UserPromptSubmit", prompt="ZEICHEN-B"))
+        self.assertEqual("[repo-reflex UserPromptSubmit] A B", self.run_hook("UserPromptSubmit", prompt="hallo"))
+        self.assertEqual("[repo-reflex UserPromptSubmit] A", self.run_hook("UserPromptSubmit", session_id="other"))
+        self.batch({"url": "x/zeichen-b/y"}, session_id="third")
+        self.assertIn("A B", self.run_hook("UserPromptSubmit", session_id="third"))
+        self.assertIn("A B", self.run_hook("UserPromptSubmit", session_id="fourth", cwd="/w/zeichen-b"))
+
+    def test_tool_results_do_not_recognise_a_project(self):
+        self.projects(("b", "recognised", [SECRET]), b={"hooks": [{"on": ["UserPromptSubmit"], "say": "B"}]})
+        self.batch({"url": "x"})
+        self.assertEqual("", self.run_hook("UserPromptSubmit"))
+
+    def test_projects_remember_for_themselves(self):
+        both = {"hooks": [{"on": ["UserPromptSubmit"], "if_kept": ["x"], "say": "gemerkt {n}"}]}
+        marks = {"hooks": [{"on": ["UserPromptSubmit"], "mark": ["x"]}, *both["hooks"]]}
+        both["hooks"].append({"on": ["PreToolUse"], "mark": ["x"]})
+        self.projects(("a", "always", None), ("b", "always", None), a={"n": "A", **marks}, b={"n": "B", **both})
+        self.assertEqual("[repo-reflex UserPromptSubmit] gemerkt A", self.run_hook("UserPromptSubmit"))
+
+    def test_messages_of_agents_reach_the_main_conversation_per_project(self):
+        tells = {"hooks": [{"on": ["SubagentStop"], "who": "agent", "tell_main": "{n} {agent}"}]}
+        self.projects(("a", "always", None), ("b", "always", None), a={"n": "A", **tells}, b={"n": "B", **tells})
+        self.run_hook("UserPromptSubmit")
+        self.run_hook("SubagentStop", **self.AGENT)
+        text = self.run_hook("UserPromptSubmit")
+        self.assertIn("A " + self.AGENT["agent_type"], text)
+        self.assertIn("B " + self.AGENT["agent_type"], text)
+
+    def test_a_missing_file_of_one_project_leaves_the_others(self):
+        self.projects(("a", "always", None), ("b", "always", None),
+                      a={"hooks": [{"on": ["UserPromptSubmit"], "say": "A"}]})
+        self.assertEqual("[repo-reflex UserPromptSubmit] A Die Hooks von b konnten nicht geladen werden.",
+                         self.run_hook("UserPromptSubmit"))
+
+    def test_mistakes_in_projects_are_named(self):
+        good = {"name": "a", "repository": "o/r", "ref": "main", "path": "f", "active": "never"}
+        for change in ({"name": ""}, {"active": "ja"}, {"active": "recognised"}, {"repository": "../x"},
+                       {"path": "/etc/passwd"}, {"ref": "a b"}, {"repository": "https://x.y/z"}, {"run": "x"},
+                       {"recognise": "x"}):
+            self.serve({"projects": [{**good, **change}]})
+            self.assertIn("projects, Nr. 1", self.run_hook("UserPromptSubmit"), change)
+        self.serve({"projects": [good, good]})
+        self.assertIn("Nr. 2: name doppelt", self.run_hook("UserPromptSubmit"))
+
+    def test_entry_file_names_every_event_and_loads(self):
+        module = runpy.run_path(str(SCRIPT), run_name="module")
+        place = json.loads((HERE.parent / "source.json").read_text(encoding="utf-8"))["path"]
+        entry = module["parse"]((HERE.parents[2] / place).read_text(encoding="utf-8"))
+        self.assertEqual([], entry["errors"])
+        hooks = json.loads(CONFIG.read_text(encoding="utf-8"))["hooks"] + entry["hooks"]
+        self.assertEqual(set(module["EVENTS"] + module["NOT_REGISTERED"]), {on for hook in hooks for on in hook["on"]})
+
+    def test_worktree_events_can_be_named_but_not_used(self):
+        self.serve({"hooks": [{"on": ["WorktreeCreate"], "note": "Grund"}]})
+        self.assertEqual("", self.run_hook("UserPromptSubmit"))
+        self.serve({"hooks": [{"on": ["WorktreeCreate"], "count": ["n"]}]})
+        self.assertIn("bei WorktreeCreate ist keine Aktion möglich", self.run_hook("UserPromptSubmit"))
 
     def test_slips_of_the_pen_are_named(self):
         for data in ({"hooks": [{"on": ["Stop"], "if_kept": ["tipp"], "say": "x"}]},

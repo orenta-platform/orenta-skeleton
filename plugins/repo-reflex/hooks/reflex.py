@@ -1,8 +1,9 @@
 """Run hooks that a file in a GitHub repository describes as data.
 
-This script only knows how to look, remember, count and speak. Which hooks there are, what they look for and what
-they say is in the file that source.json names. That file is data: it is parsed as JSON and never executed, and
-nothing in it can start a program, name a path or open an address. See README.md for its fields.
+This script only knows how to look, remember, count and speak. source.json names one entry file. It says in which
+projects the plugin works and where their files are; those say which hooks there are, what they look for and what they
+say. All these files are data: they are parsed as JSON and never executed, and nothing in them can start a program or
+name a file on this machine. The only address they can lead to is another file on GitHub. See README.md for the fields.
 
 It reads the event from stdin. Between the calls it keeps, per session and per agent, only names, counters and
 strings that come from the file, never the content of a message or a tool call. The exit code is always 0.
@@ -15,6 +16,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SPEAK = ("SessionStart", "UserPromptSubmit", "UserPromptExpansion", "SubagentStart", "PreToolUse", "PostToolUse",
@@ -27,7 +29,9 @@ DENY_BLOCK = ("UserPromptSubmit", "UserPromptExpansion", "TaskCreated", "TaskCom
 DENY = DENY_PERMISSION + DENY_DECISION + DENY_BLOCK
 SILENT = ("Setup", "InstructionsLoaded", "MessageDisplay", "PermissionDenied", "Notification", "StopFailure",
           "Interrupt", "CwdChanged", "DirectoryAdded", "FileChanged", "PostCompact", "SessionEnd")
-# WorktreeCreate and WorktreeRemove are left out: a hook there replaces what git does.
+# Registering a hook here would already replace what git does, so the plugin does not. The file may name these events
+# to say why nothing happens there, but not ask for an action.
+NOT_REGISTERED = ("WorktreeCreate", "WorktreeRemove")
 EVENTS = tuple(dict.fromkeys(SPEAK + DENY + SILENT))
 FETCH = ("SessionStart", "UserPromptSubmit", "PostToolBatch")  # only these ask GitHub; others must be quick
 FRESH = ("SessionStart", "UserPromptSubmit")  # these fetch the file again even if the last try just failed
@@ -37,6 +41,9 @@ COMMON = ("session_id", "transcript_path", "agent_transcript_path", "cwd", "perm
           "agent_id")
 LISTS = ("on", "tools", "if_found", "if_missing", "if_kept", "if_not_kept", "keep", "mark", "forget", "count", "reset")
 TEXTS = ("say", "tell_main", "deny")
+ACTIONS = ("say", "tell_main", "deny", "keep", "mark", "forget", "count", "reset")
+ACTIVE = ("always", "recognised", "never")
+MAX_PROJECTS = 10
 FIELDS = LISTS + TEXTS + ("note", "who", "read", "if_every")
 MAX_AGE = 300
 MAX_TEXT = 2000
@@ -49,11 +56,11 @@ STATE = DATA / "state"
 
 # --- the file ---------------------------------------------------------------------------------------------------
 
-def source_url():
-    source = json.loads((ROOT / "source.json").read_text(encoding="utf-8"))
-    parts = (source["repository"], source["ref"], source["path"])
+def address(place):
+    """Return the address of a file in a GitHub repository; nothing else can be named."""
+    parts = (place["repository"], place["ref"], place["path"])
     if not all(re.fullmatch(r"[\w.-]+(/[\w.-]+)*", part) and ".." not in part for part in parts):
-        raise ValueError("source.json")
+        raise ValueError("repository, ref or path")
     return "https://raw.githubusercontent.com/{}/{}/{}".format(*parts)
 
 
@@ -82,9 +89,12 @@ def hook_error(hook, patterns):
         return ", ".join(key for key in LISTS if key in hook and not strings(hook[key])) + ": Liste von Texten erwartet"
     if not all(isinstance(hook[key], str) and hook[key] for key in TEXTS if key in hook):
         return "say, tell_main und deny sind Texte"
-    wrong = set(hook.get("on", ["?"])) - set(EVENTS)
+    wrong = set(hook.get("on", ["?"])) - set(EVENTS + NOT_REGISTERED)
     if wrong:
         return "on: unbekanntes Ereignis " + ", ".join(sorted(wrong))
+    absent = [event for event in hook["on"] if event in NOT_REGISTERED]
+    if absent and any(key in hook for key in ACTIONS):
+        return "bei {} ist keine Aktion möglich".format(", ".join(absent))
     if hook.get("who", "main") not in ("main", "agent"):
         return "who ist main oder agent"
     if "read" in hook and hook["read"] not in SOURCES:
@@ -117,10 +127,32 @@ def loose_names(hooks):
     return sorted(asked - kept) + sorted({hook["if_every"]["counter"] for hook in hooks if "if_every" in hook} - counted)
 
 
+def project_error(project):
+    if not isinstance(project, dict):
+        return "kein Objekt"
+    unknown = set(project) - {"name", "note", "repository", "ref", "path", "active", "recognise"}
+    if unknown:
+        return "unbekanntes Feld " + ", ".join(sorted(unknown))
+    if not isinstance(project.get("name"), str) or not project["name"]:
+        return "name fehlt"
+    if project.get("active") not in ACTIVE:
+        return "active ist " + ", ".join(ACTIVE)
+    if "recognise" in project and not strings(project["recognise"]):
+        return "recognise ist eine Liste von Texten"
+    if project["active"] == "recognised" and "recognise" not in project:
+        return "recognise fehlt"
+    try:
+        address(project)
+    except Exception:
+        return "repository, ref oder path fehlt oder ist ungültig"
+    return ""
+
+
 def parse(raw):
     """Return texts, patterns, usable hooks and what could not be understood. Raise if it is no such file."""
     data = json.loads(raw)
-    if not isinstance(data["hooks"], list) or not isinstance(data.get("patterns", {}), dict):
+    hooks_given = data.get("hooks", [] if "projects" in data else None)
+    if not isinstance(hooks_given, list) or not isinstance(data.get("projects", []), list) or not isinstance(data.get("patterns", {}), dict):
         raise ValueError("hooks or patterns")
     errors, patterns, hooks = [], {}, []
     for name, pattern in data.get("patterns", {}).items():
@@ -129,7 +161,7 @@ def parse(raw):
             errors.append("patterns.{}: {}".format(name, error))
         else:
             patterns[name] = pattern
-    for number, hook in enumerate(data["hooks"], 1):
+    for number, hook in enumerate(hooks_given, 1):
         error = hook_error(hook, patterns)
         if error:
             errors.append("hooks, Nr. {}: {}".format(number, error))
@@ -139,11 +171,22 @@ def parse(raw):
     if loose and not errors:
         errors.append("nirgends gemerkt oder gezählt: " + ", ".join(loose))
     unknown = [key for key, value in data.items() if not isinstance(value, str)
-               and key not in ("patterns", "hooks", "events")]
+               and key not in ("patterns", "hooks", "events", "projects")]
     if unknown:
         errors.append("unbekannter Teil " + ", ".join(unknown))
     texts = {key: value for key, value in data.items() if isinstance(value, str)}
-    return {"texts": texts, "patterns": patterns, "hooks": hooks, "errors": errors}
+    projects = []
+    for number, project in enumerate(data.get("projects", []), 1):
+        error = project_error(project)
+        if not error and project["name"] in [other["name"] for other in projects]:
+            error = "name doppelt"
+        if not error and number > MAX_PROJECTS:
+            error = "höchstens {} Projekte".format(MAX_PROJECTS)
+        if error:
+            errors.append("projects, Nr. {}: {}".format(number, error))
+        else:
+            projects.append(project)
+    return {"texts": texts, "patterns": patterns, "hooks": hooks, "errors": errors, "projects": projects}
 
 
 def write(path, content):
@@ -156,9 +199,9 @@ def write(path, content):
         pass
 
 
-def load(url, event):
+def load(url, event, name=""):
     """Return the parsed file, or None if there is neither a usable reply nor a stored copy."""
-    copy, tried = DATA / "file.json", DATA / "last-try"
+    copy, tried = DATA / "file{}.json".format(name), DATA / "last-try{}".format(name)
     stored = None
     try:
         saved = json.loads(copy.read_text(encoding="utf-8"))
@@ -179,13 +222,53 @@ def load(url, event):
     except OSError:
         pass
     try:
-        raw = subprocess.run(["curl", "-fsS", "--proto", "=https", "--max-time", "4", "--max-filesize", "100000", url],
-                             capture_output=True, timeout=6, check=True).stdout.decode("utf-8")
+        raw = subprocess.run(["curl", "-fsS", "--proto", "=https", "--max-time", "3", "--max-filesize", "100000", url],
+                             capture_output=True, timeout=4, check=True).stdout.decode("utf-8")
         data = parse(raw)
     except Exception:
         return stored
     write(copy, {"url": url, "raw": raw})
     return data
+
+
+def load_all(event):
+    """Return the entry file and those of its projects as (project, data), or None without an entry file.
+
+    Data is None where a file of a project cannot be had."""
+    entry = load(address(json.loads((ROOT / "source.json").read_text(encoding="utf-8"))), event)
+    if entry is None:
+        return None
+    projects = [project for project in entry["projects"] if project["active"] != "never"]
+    with ThreadPoolExecutor(MAX_PROJECTS) as pool:
+        files = list(pool.map(lambda project: load(address(project), event, "-" + digest(address(project))), projects))
+    result = [({"name": "", "active": "always"}, entry)] + list(zip(projects, files))
+    if event in FETCH:  # run.sh starts this script only for these events
+        needed = sorted({on for _, data in result if data for hook in data["hooks"]
+                         if any(key in hook for key in ACTIONS) for on in hook["on"]})
+        try:
+            if not (DATA / "events").exists() or (DATA / "events").read_text(encoding="utf-8").split() != needed:
+                part = DATA / "events.{}.tmp".format(os.getpid())
+                part.write_text("".join(on + "\n" for on in needed), encoding="utf-8")
+                os.replace(part, DATA / "events")
+        except OSError:
+            pass
+    return result
+
+
+def is_active(project, session, payload):
+    """Tell whether a project takes part in this conversation; once recognised, it stays so."""
+    if project["active"] == "always":
+        return True
+    memory = Memory("{}\nprojects".format(session))
+    if project["name"] not in memory.kept:
+        texts = [payload.get("cwd"), payload.get("prompt")]
+        texts += [text for call in tool_calls(payload) for text in leaves(call.get("tool_input"))]
+        seen = "\n".join(text for text in texts if isinstance(text, str)).casefold()
+        if not any(sign.casefold() in seen for sign in project["recognise"]):
+            return False
+        memory.kept.add(project["name"])
+        memory.save()
+    return True
 
 
 # --- looking ----------------------------------------------------------------------------------------------------
@@ -469,22 +552,33 @@ def main():
         payload = {}
     if event == "SubagentStop" and not payload.get("agent_type"):
         return  # an internal agent of Claude Code
-    data = load(source_url(), event)
-    if data is None:
+    files = load_all(event)
+    if files is None:
         if event in FRESH:
             answer(event, "Die Hooks aus dem Repo konnten nicht geladen werden (Ort: source.json im Plugin).")
         return
     listens = event in DELIVER and not payload.get("agent_id")
-    if not listens and event != "SessionStart" and not any(event in hook["on"] for hook in data["hooks"]):
-        return
+    said, denied = [], ""
     with Lock():
         if event == "SessionStart":
             drop_old_states()
-        said, denied = run(event, payload, data)
-        if event in FRESH and data["errors"]:
-            said.append("Nicht verstanden in der Datei im Repo: {}.".format("; ".join(data["errors"][:5])))
-        if listens:
-            said += take_notices(payload.get("session_id"), data, MAX_TEXT - len(" ".join(said)) - 1)
+        for project, data in files:
+            name, session = project["name"], payload.get("session_id")
+            if not is_active(project, session, payload):
+                continue
+            if data is None:
+                if event in FRESH:
+                    said.append("Die Hooks von {} konnten nicht geladen werden.".format(name))
+                continue
+            # each project remembers for itself
+            own = dict(payload, session_id="{}\n{}".format(session, name) if name else session)
+            more, no = run(event, own, data)
+            said, denied = said + more, denied or no
+            if event in FRESH and data["errors"]:
+                said.append("Nicht verstanden in der Datei im Repo{}: {}.".format(
+                    " ({})".format(name) if name else "", "; ".join(data["errors"][:5])))
+            if listens:
+                said += take_notices(own["session_id"], data, MAX_TEXT - len(" ".join(said)) - 1)
     if payload.get("stop_hook_active"):
         said = []  # it was said already; never keep Claude going a second time
     answer(event, " ".join(said), denied)

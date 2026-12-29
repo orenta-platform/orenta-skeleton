@@ -1,5 +1,5 @@
 {
   "repository": "orenta-platform/orenta-skeleton",
   "ref": "main",
-  "path": ".claude/reflexes.json"
+  "path": ".claude/repo-reflex.json"
 }

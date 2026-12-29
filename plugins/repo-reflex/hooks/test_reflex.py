@@ -66,6 +66,11 @@ class ReflexTest(unittest.TestCase):
         self.assertEqual("", self.run_hook("Stop", last_assistant_message="Schritt 1 | 10:00:00 | R80 | erfüllt"))
         self.assertNotEqual("", self.run_hook("Stop", last_assistant_message="| Schritt | Aufgabe |"))
 
+    def test_a_mere_list_of_steps_is_no_step_line(self):
+        self.batch({"url": MARKER})
+        answer = "Schritte: gelesen | Agent beauftragt | offen: Journale"
+        self.assertIn("Schrittzeile", self.run_hook("Stop", last_assistant_message=answer))
+
     def test_strings_on_different_lines_do_not_count(self):
         self.batch({"url": MARKER})
         self.assertNotEqual("", self.run_hook("Stop", last_assistant_message="Schritt\n | \n10:00"))

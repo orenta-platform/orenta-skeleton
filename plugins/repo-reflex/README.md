@@ -132,6 +132,7 @@ Für die Arbeit im Repo gilt `CLAUDE.md`. Alle Befehle laufen ab der Wurzel des 
 1. `.claude/reflexes.json` ändern und in `hooks/test_reflex.py` einen Fall dazu schreiben. Nutzt er ein Ereignis, das im Einstieg unter «Ohne Aktion» steht, es dort streichen.
    - **Neue Reflexliste:** die Version in `name` und `line` von `bestaetigung` und die Einträge in `each` von `reflexliste`.
    - **Neuer Ort des Inhaltsverzeichnisses:** `location` und das Muster `orenta`, dazu `recognise` im Einstieg.
+   - **Neuer Text auf oberster Ebene:** auch in `.claude/hooks/test_concept_reminder.py` nennen, dort sind die Teile aufgezählt.
 2. Tests laufen lassen, Pull Request, zusammenführen. Die CI führt diese Tests nicht aus:
 
 ```sh

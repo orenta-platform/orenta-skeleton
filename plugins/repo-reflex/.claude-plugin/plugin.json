@@ -1,7 +1,7 @@
 {
   "name": "repo-reflex",
-  "version": "0.4.0",
-  "description": "Führt Hooks aus, die eine Datei in einem GitHub-Repo als Text beschreibt. Die Datei wird gelesen, nie als Code ausgeführt.",
+  "version": "0.5.0",
+  "description": "Führt Hooks aus, die Dateien in GitHub-Repos als Text beschreiben, je Projekt einstellbar. Die Dateien werden gelesen, nie als Code ausgeführt.",
   "author": {
     "name": "Arthur Stocker"
   },

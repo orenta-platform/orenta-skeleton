@@ -2,6 +2,8 @@
 
 import json
 import os
+import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -226,11 +228,17 @@ class ReflexTest(unittest.TestCase):
             self.assertIn(part, text)
 
     def raw(self, event, **payload):
+        return self.full(event, **payload).get("hookSpecificOutput", {})
+
+    def full(self, event, **payload):
+        out = self.text(event, **payload)
+        return json.loads(out) if out else {}
+
+    def text(self, event, **payload):
         env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(self.root / "data"),
                    PATH="{}:{}".format(self.root, os.environ["PATH"]))
-        out = subprocess.run([sys.executable, "-I", str(SCRIPT), event], env=env, text=True, check=True,
-                             input=json.dumps({"session_id": "s", **payload}), capture_output=True).stdout
-        return json.loads(out)["hookSpecificOutput"] if out else {}
+        return subprocess.run([sys.executable, "-I", str(SCRIPT), event], env=env, text=True, check=True,
+                              input=json.dumps({"session_id": "s", **payload}), capture_output=True).stdout
 
     def test_new_hooks_need_only_the_file(self):
         self.serve({"gruss": "Hallo", "patterns": {"push": {"name": "Push", "line": ["git push", "main"]}}, "hooks": [
@@ -238,6 +246,7 @@ class ReflexTest(unittest.TestCase):
             {"on": ["PreToolUse"], "tools": ["Bash"], "read": "input", "if_found": ["push"], "deny": "Nie auf main."},
             {"on": ["UserPromptSubmit"], "count": ["n"]},
             {"on": ["UserPromptSubmit"], "if_every": {"counter": "n", "n": 2}, "say": "Nachricht {count}"}]})
+        self.raw("SessionStart")
         call = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
         self.assertEqual("[repo-reflex PostToolUse] Hallo nach Bash", self.raw("PostToolUse", **call)["additionalContext"])
         self.assertEqual({}, self.raw("PostToolUse", tool_name="Read", tool_input={}))
@@ -367,6 +376,218 @@ class ReflexTest(unittest.TestCase):
         self.batch({"url": MARKER}, **internal)
         self.run_hook("SubagentStop", last_assistant_message="x", **internal)
         self.assertNotIn("hat abgegeben", self.run_hook("UserPromptSubmit"))
+
+    def test_every_event_is_registered_and_works(self):
+        module = runpy.run_path(str(SCRIPT), run_name="module")
+        registered = json.loads((SCRIPT.parent / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        self.assertEqual(sorted(module["EVENTS"]), sorted(registered))
+        self.assertEqual(33, len(registered))
+        self.assertFalse({"WorktreeCreate", "WorktreeRemove"} & set(registered))
+        for event, entries in registered.items():
+            self.assertTrue(entries[0]["hooks"][0]["command"].endswith("run.sh\" " + event))
+        for event in module["EVENTS"]:
+            hook = {"on": [event], "read": "event", "if_found": ["p"]}
+            hook["say" if event in module["SPEAK"] else "tell_main"] = "gehört {event}"
+            self.serve({"patterns": {"p": {"name": "P", "line": ["x_field: wert"]}}, "hooks": [hook]})
+            self.raw("SessionStart")
+            self.assertEqual({}, self.raw(event, agent_type="a", x_field="anders"))
+            said = self.raw(event, agent_type="a", x_field="Wert").get("additionalContext", "")
+            self.assertEqual("gehört " + event in said, event in module["SPEAK"], event)
+            later = self.run_hook("UserPromptSubmit")
+            self.assertEqual("gehört " + event in later, event not in module["SPEAK"], event)
+
+    def test_every_refusal_has_the_form_of_its_event(self):
+        module = runpy.run_path(str(SCRIPT), run_name="module")
+        for event in module["DENY"]:
+            self.serve({"hooks": [{"on": [event], "deny": "nein"}]})
+            self.raw("SessionStart")
+            result = self.full(event)
+            output = result.get("hookSpecificOutput", {})
+            if event in ("PreToolUse", "PreSkillShellCommand", "PreModelSwitch"):
+                self.assertEqual(("deny", "[repo-reflex] nein"),
+                                 (output["permissionDecision"], output["permissionDecisionReason"]))
+            elif event == "PermissionRequest":
+                self.assertEqual({"behavior": "deny", "message": "[repo-reflex] nein"}, output["decision"])
+            else:
+                self.assertEqual({"decision": "block", "reason": "[repo-reflex] nein"}, result)
+        for event in set(module["EVENTS"]) - set(module["DENY"]):
+            self.serve({"hooks": [{"on": [event], "deny": "nein"}]})
+            self.assertIn("deny geht nicht bei " + event, self.run_hook("UserPromptSubmit"))
+        self.serve({"hooks": [{"on": ["SessionEnd"], "say": "x"}]})
+        self.assertIn("say geht nicht bei SessionEnd", self.run_hook("UserPromptSubmit"))
+
+    def test_compaction_gets_plain_instructions(self):
+        self.serve({"hooks": [{"on": ["PreCompact"], "say": "Behalte die Spur."}]})
+        self.raw("SessionStart")
+        self.assertEqual("[repo-reflex PreCompact] Behalte die Spur.\n", self.text("PreCompact", trigger="auto"))
+
+    def test_only_three_events_ask_github(self):
+        self.run_hook("UserPromptSubmit")
+        old = time.time() - 600
+        for event, asks in (("SessionEnd", False), ("Stop", False), ("PostToolBatch", True)):
+            os.utime(self.root / "data" / "last-try", (old, old))
+            self.run_hook(event)
+            self.assertEqual(asks, (self.root / "data" / "last-try").stat().st_mtime > old + 1, event)
+
+    def test_gate_starts_the_script_only_when_needed(self):
+        data = self.root / "gate"
+        env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(data), PATH="{}:{}".format(self.root, os.environ["PATH"]))
+
+        def gate(event):
+            return subprocess.run(["sh", str(SCRIPT.parent / "run.sh"), event], env=env, text=True, check=True,
+                                  input=json.dumps({"session_id": "s", "x": "y" * 200000}), capture_output=True).stdout
+        self.serve({"hooks": [{"on": ["Stop"], "say": "Ende"}, {"on": ["MessageDisplay"], "note": "ohne"}, {"on": ["SessionStart"], "say": "Anfang"}]})
+        self.assertEqual("", gate("Stop"))
+        self.assertIn("Anfang", gate("SessionStart"))
+        self.assertIn("Ende", gate("Stop"))
+        self.assertEqual("", gate("MessageDisplay"))
+
+    def projects(self, *projects, **files):
+        """Serve an entry file with these projects; each keyword is the file of one project."""
+        (self.root / "curl").write_text('#!/bin/sh\nfor url; do :; done\nexec cat "{}/${{url##*/}}"\n'.format(self.root))
+        entry = json.loads((HERE.parent / "source.json").read_text(encoding="utf-8"))["path"].split("/")[-1]
+        given = [{"name": name, "repository": "o/r", "ref": "main", "path": name, "active": active,
+                  **({"recognise": signs} if signs else {})} for name, active, signs in projects]
+        (self.root / entry).write_text(json.dumps({"projects": given}), encoding="utf-8")
+        for name, data in files.items():
+            (self.root / name).write_text(json.dumps(data), encoding="utf-8")
+
+    def test_projects_decide_where_the_hooks_work(self):
+        def speaks(text):
+            return {"hooks": [{"on": ["UserPromptSubmit"], "say": text}]}
+        self.projects(("a", "always", None), ("b", "recognised", ["zeichen-b"]), ("c", "never", None),
+                      a=speaks("A"), b=speaks("B"), c=speaks("C"))
+        self.assertEqual("[repo-reflex UserPromptSubmit] A", self.run_hook("UserPromptSubmit", prompt="hallo"))
+        self.assertEqual("[repo-reflex UserPromptSubmit] A B", self.run_hook("UserPromptSubmit", prompt="ZEICHEN-B"))
+        self.assertEqual("[repo-reflex UserPromptSubmit] A B", self.run_hook("UserPromptSubmit", prompt="hallo"))
+        self.assertEqual("[repo-reflex UserPromptSubmit] A", self.run_hook("UserPromptSubmit", session_id="other"))
+        self.batch({"url": "x/zeichen-b/y"}, session_id="third")
+        self.assertIn("A B", self.run_hook("UserPromptSubmit", session_id="third"))
+        self.assertIn("A B", self.run_hook("UserPromptSubmit", session_id="fourth", cwd="/w/zeichen-b"))
+
+    def test_tool_results_do_not_recognise_a_project(self):
+        self.projects(("b", "recognised", [SECRET]), b={"hooks": [{"on": ["UserPromptSubmit"], "say": "B"}]})
+        self.batch({"url": "x"})
+        self.assertEqual("", self.run_hook("UserPromptSubmit"))
+
+    def test_projects_remember_for_themselves(self):
+        both = {"hooks": [{"on": ["UserPromptSubmit"], "if_kept": ["x"], "say": "gemerkt {n}"}]}
+        marks = {"hooks": [{"on": ["UserPromptSubmit"], "mark": ["x"]}, *both["hooks"]]}
+        both["hooks"].append({"on": ["PreToolUse"], "mark": ["x"]})
+        self.projects(("a", "always", None), ("b", "always", None), a={"n": "A", **marks}, b={"n": "B", **both})
+        self.assertEqual("[repo-reflex UserPromptSubmit] gemerkt A", self.run_hook("UserPromptSubmit"))
+
+    def test_messages_of_agents_reach_the_main_conversation_per_project(self):
+        tells = {"hooks": [{"on": ["SubagentStop"], "who": "agent", "tell_main": "{n} {agent}"}]}
+        self.projects(("a", "always", None), ("b", "always", None), a={"n": "A", **tells}, b={"n": "B", **tells})
+        self.run_hook("UserPromptSubmit")
+        self.run_hook("SubagentStop", **self.AGENT)
+        text = self.run_hook("UserPromptSubmit")
+        self.assertIn("A " + self.AGENT["agent_type"], text)
+        self.assertIn("B " + self.AGENT["agent_type"], text)
+
+    def test_a_missing_file_of_one_project_leaves_the_others(self):
+        self.projects(("a", "always", None), ("b", "always", None),
+                      a={"hooks": [{"on": ["UserPromptSubmit"], "say": "A"}]})
+        self.assertEqual("[repo-reflex UserPromptSubmit] A Die Hooks von b konnten nicht geladen werden.",
+                         self.run_hook("UserPromptSubmit"))
+
+    def test_no_message_is_lost_when_many_agents_report(self):
+        tells = {"hooks": [{"on": ["SubagentStop"], "who": "agent", "tell_main": "<{n} {agent} " + "x" * 400 + ">"}]}
+        self.projects(("a", "always", None), ("b", "always", None), a={"n": "A", **tells}, b={"n": "B", **tells})
+        self.run_hook("UserPromptSubmit")
+        for number in range(6):
+            self.run_hook("SubagentStop", agent_id="agent{}".format(number), agent_type="t")
+        text = "".join(self.run_hook("UserPromptSubmit") for _ in range(6))
+        self.assertEqual((12, 12), (text.count("<"), text.count(">")))
+        self.assertEqual("", self.run_hook("UserPromptSubmit"))
+
+    def test_what_is_in_use_is_not_dropped(self):
+        self.projects(("b", "recognised", ["zeichen"]), b={"hooks": [{"on": ["UserPromptSubmit"], "say": "B"}]})
+        self.assertIn("B", self.run_hook("UserPromptSubmit", prompt="zeichen"))
+        old = time.time() - 6 * 86400
+        for path in (self.root / "data" / "state").iterdir():
+            os.utime(path, (old, old))
+        self.run_hook("UserPromptSubmit")
+        self.assertTrue(all(path.stat().st_mtime > old + 1 for path in (self.root / "data" / "state").glob("*.json")))
+
+    def test_project_names_do_not_mix_with_the_list_of_projects(self):
+        self.projects(("projects", "always", None), ("b", "recognised", ["zeichen"]),
+                      projects={"hooks": [{"on": ["UserPromptSubmit"], "mark": ["b"]}]},
+                      b={"hooks": [{"on": ["UserPromptSubmit"], "say": "B"}]})
+        self.run_hook("UserPromptSubmit")
+        self.assertEqual("", self.run_hook("UserPromptSubmit"))
+
+    def test_signs_are_whole_words(self):
+        self.projects(("b", "recognised", ["o/r", "firma/"]), b={"hooks": [{"on": ["UserPromptSubmit"], "say": "B"}]})
+        self.assertEqual("", self.run_hook("UserPromptSubmit", prompt="foo/rest o/ra"))
+        self.assertIn("B", self.run_hook("UserPromptSubmit", prompt="(o/r)"))
+        self.assertIn("B", self.run_hook("UserPromptSubmit", prompt="x/firma/repo", session_id="t"))
+
+    def test_entry_can_move_without_a_new_plugin(self):
+        entry = json.loads((HERE.parent / "source.json").read_text(encoding="utf-8"))["path"].split("/")[-1]
+        self.projects()
+        place = {"repository": "o/r", "ref": "main", "path": "neu.json"}
+        (self.root / entry).write_text(json.dumps({"moved": place}))
+        self.assertIn("der neue Ort", self.run_hook("UserPromptSubmit"))
+        new = {"hooks": [{"on": ["UserPromptSubmit"], "say": "neu"}]}
+        (self.root / "neu.json").write_text(json.dumps(new))
+        self.assertEqual("[repo-reflex UserPromptSubmit] neu", self.run_hook("UserPromptSubmit"))
+        (self.root / entry).write_text(json.dumps({"moved": {"repository": "../x", "ref": "a", "path": "b"}}))
+        shutil.rmtree(self.root / "data")
+        self.assertIn("moved: repository", self.run_hook("UserPromptSubmit"))
+
+    def test_projects_only_in_the_entry(self):
+        self.projects(("a", "always", None), a={"projects": [], "moved": {"repository": "o/r", "ref": "m", "path": "x"}})
+        self.assertIn("nur im Einstieg", self.run_hook("UserPromptSubmit"))
+
+    def test_too_many_projects(self):
+        self.projects(*((str(number), "never", None) for number in range(11)))
+        self.assertIn("Nr. 11: höchstens 10", self.run_hook("UserPromptSubmit"))
+
+    def test_events_with_an_action_are_listed_and_renewed(self):
+        def listed():
+            return (self.root / "data" / "events").read_text(encoding="utf-8").split()
+        self.serve({"hooks": [{"on": ["Stop", "SessionEnd"], "count": ["n"]}, {"on": ["Setup"], "note": "x"}]})
+        self.run_hook("UserPromptSubmit")
+        self.assertEqual(["SessionEnd", "Stop"], listed())
+        self.serve({"hooks": [{"on": ["StopFailure"], "count": ["n"]}]})
+        self.run_hook("UserPromptSubmit")
+        self.assertEqual(["StopFailure"], listed())
+        gate = (SCRIPT.parent / "run.sh").read_text(encoding="utf-8")
+        self.assertIn("SessionStart | UserPromptSubmit | PostToolBatch)", gate)
+        fake = self.root / "python3"  # shows whether the gate starts the script
+        fake.write_text("#!/bin/sh\necho started\n")
+        fake.chmod(0o755)
+        env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(self.root / "data"),
+                   PATH="{}:{}".format(self.root, os.environ["PATH"]))
+        for event, starts in (("Stop", ""), ("StopFailure", "started\n"), ("PostToolBatch", "started\n")):
+            self.assertEqual(starts, subprocess.run(["sh", str(SCRIPT.parent / "run.sh"), event], env=env, text=True,
+                                                    input="{}", capture_output=True).stdout, event)
+
+    def test_mistakes_in_projects_are_named(self):
+        good = {"name": "a", "repository": "o/r", "ref": "main", "path": "f", "active": "never"}
+        for change in ({"name": ""}, {"active": "ja"}, {"active": "recognised"}, {"repository": "../x"},
+                       {"path": "/etc/passwd"}, {"ref": "a b"}, {"repository": "https://x.y/z"}, {"run": "x"},
+                       {"recognise": "x"}):
+            self.serve({"projects": [{**good, **change}]})
+            self.assertIn("projects, Nr. 1", self.run_hook("UserPromptSubmit"), change)
+        self.serve({"projects": [good, good]})
+        self.assertIn("Nr. 2: name doppelt", self.run_hook("UserPromptSubmit"))
+
+    def test_entry_file_names_every_event_and_loads(self):
+        module = runpy.run_path(str(SCRIPT), run_name="module")
+        place = json.loads((HERE.parent / "source.json").read_text(encoding="utf-8"))["path"]
+        entry = module["parse"]((HERE.parents[2] / place).read_text(encoding="utf-8"))
+        self.assertEqual([], entry["errors"])
+        hooks = json.loads(CONFIG.read_text(encoding="utf-8"))["hooks"] + entry["hooks"]
+        self.assertEqual(set(module["EVENTS"] + module["NOT_REGISTERED"]), {on for hook in hooks for on in hook["on"]})
+
+    def test_worktree_events_can_be_named_but_not_used(self):
+        self.serve({"hooks": [{"on": ["WorktreeCreate"], "note": "Grund"}]})
+        self.assertEqual("", self.run_hook("UserPromptSubmit"))
+        self.serve({"hooks": [{"on": ["WorktreeCreate"], "count": ["n"]}]})
+        self.assertIn("bei WorktreeCreate ist keine Aktion möglich", self.run_hook("UserPromptSubmit"))
 
     def test_slips_of_the_pen_are_named(self):
         for data in ({"hooks": [{"on": ["Stop"], "if_kept": ["tipp"], "say": "x"}]},

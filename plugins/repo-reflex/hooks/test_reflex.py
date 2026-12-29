@@ -71,6 +71,19 @@ class ReflexTest(unittest.TestCase):
         answer = "Schritte: gelesen | Agent beauftragt | offen: Journale"
         self.assertIn("Schrittzeile", self.run_hook("Stop", last_assistant_message=answer))
 
+    def test_order_to_an_agent_is_checked_when_given(self):
+        def order(prompt, tool="Agent"):
+            return self.run_hook("PreToolUse", tool_name=tool, tool_input={"description": "x", "prompt": prompt})
+        self.assertEqual("", order("Lies die README."))  # not yet about the project
+        self.batch({"url": MARKER})
+        text = order("Lies die README.")
+        for part in ("nicht genannt: Schrittzeile; Reflexliste.", MARKER):
+            self.assertIn(part, text)
+        self.assertIn("nicht genannt: Reflexliste.", order("Gib Schrittzeilen aus.", "Task"))
+        self.assertEqual("", order("Schrittzeilen laufend.\nReflexliste je Eintrag anwenden."))
+        self.assertEqual("", order("Lies die README.", "Bash"))
+        self.assertIn("Reflexliste", order("Lies die README."))  # each order counts for itself
+
     def test_strings_on_different_lines_do_not_count(self):
         self.batch({"url": MARKER})
         self.assertNotEqual("", self.run_hook("Stop", last_assistant_message="Schritt\n | \n10:00"))

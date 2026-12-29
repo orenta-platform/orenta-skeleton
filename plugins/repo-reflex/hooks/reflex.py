@@ -17,11 +17,24 @@ import sys
 import time
 from pathlib import Path
 
-EVENTS = ("SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse", "PostToolUse", "PostToolUseFailure",
-          "PostToolBatch", "Stop", "SubagentStop")
+SPEAK = ("SessionStart", "UserPromptSubmit", "UserPromptExpansion", "SubagentStart", "PreToolUse", "PostToolUse",
+         "PostToolUseFailure", "PostToolBatch", "Stop", "SubagentStop", "PostModelSwitch")
+# How Claude Code wants to hear a refusal differs from event to event.
+DENY_PERMISSION = ("PreToolUse", "PreSkillShellCommand", "PreModelSwitch")
+DENY_DECISION = ("PermissionRequest",)
+DENY_BLOCK = ("UserPromptSubmit", "UserPromptExpansion", "TaskCreated", "TaskCompleted", "TeammateIdle",
+              "ConfigChange", "PreCompact", "Elicitation", "ElicitationResult")
+DENY = DENY_PERMISSION + DENY_DECISION + DENY_BLOCK
+SILENT = ("Setup", "InstructionsLoaded", "MessageDisplay", "PermissionDenied", "Notification", "StopFailure",
+          "Interrupt", "CwdChanged", "DirectoryAdded", "FileChanged", "PostCompact", "SessionEnd")
+# WorktreeCreate and WorktreeRemove are left out: a hook there replaces what git does.
+EVENTS = tuple(dict.fromkeys(SPEAK + DENY + SILENT))
+FETCH = ("SessionStart", "UserPromptSubmit", "PostToolBatch")  # only these ask GitHub; others must be quick
 FRESH = ("SessionStart", "UserPromptSubmit")  # these fetch the file again even if the last try just failed
 DELIVER = ("UserPromptSubmit", "PostToolBatch")  # here the main conversation hears what was left for it
-SOURCES = ("input", "answer", "prompt")
+SOURCES = ("input", "answer", "prompt", "event")
+COMMON = ("session_id", "transcript_path", "agent_transcript_path", "cwd", "permission_mode", "hook_event_name",
+          "agent_id")
 LISTS = ("on", "tools", "if_found", "if_missing", "if_kept", "if_not_kept", "keep", "mark", "forget", "count", "reset")
 TEXTS = ("say", "tell_main", "deny")
 FIELDS = LISTS + TEXTS + ("note", "who", "read", "if_every")
@@ -85,10 +98,14 @@ def hook_error(hook, patterns):
     if every is not None and not (isinstance(every, dict) and set(every) == {"counter", "n"} and type(every["n"]) is int
                                   and every["n"] > 0 and isinstance(every["counter"], str)):
         return "if_every braucht counter und n"
-    if "deny" in hook and hook["on"] != ["PreToolUse"]:
-        return "deny geht nur bei PreToolUse"
-    if "tell_main" in hook and hook.get("who") != "agent":
-        return "tell_main braucht who: agent"
+    cannot = [event for event in hook["on"] if event not in DENY]
+    if "deny" in hook and cannot:
+        return "deny geht nicht bei " + ", ".join(cannot)
+    cannot = [event for event in hook["on"] if event not in SPEAK + ("PreCompact",)]
+    if "say" in hook and cannot:
+        return "say geht nicht bei {}, nimm tell_main".format(", ".join(cannot))
+    if "tell_main" in hook and hook.get("who") != "agent" and any(event in SPEAK for event in hook["on"]):
+        return "tell_main braucht hier who: agent"
     return ""
 
 
@@ -152,6 +169,8 @@ def load(url, event):
         recent = 0 <= time.time() - tried.stat().st_mtime < MAX_AGE
     except OSError:
         recent = False
+    if event not in FETCH:
+        return stored
     if recent and (stored is not None or event not in FRESH):
         return stored
     try:
@@ -194,6 +213,10 @@ def read(source, payload, tools):
         calls = [call for call in tool_calls(payload) if not tools or call.get("tool_name") in tools]
         return [line for call in calls for text in leaves(call.get("tool_input"))
                 for line in text.replace("\\n", "\n").splitlines()]
+    if source == "event":  # "field: value" for all that the event itself brings
+        return [line for key, value in payload.items() if key not in COMMON
+                for text in leaves(value if isinstance(value, (str, dict, list)) else json.dumps(value))
+                for line in "{}: {}".format(key, text.replace("\\n", "\n")).splitlines()]
     text = payload.get({"answer": "last_assistant_message", "prompt": "prompt"}.get(source))
     return text.splitlines() if isinstance(text, str) else []
 
@@ -332,7 +355,7 @@ def run(event, payload, data):
         lines = read(hook.get("read"), payload, tools)
         seen = {name: found(name, data["patterns"][name], lines)
                 for key in ("if_found", "if_missing", "keep") for name in hook.get(key, [])}
-        values = {"agent": "{} {}".format(payload.get("agent_type"), agent)}
+        values = {"agent": "{} {}".format(payload.get("agent_type"), agent) if agent else "", "event": event}
         if not all(complete(name, data["patterns"], seen[name]) for name in hook.get("if_found", [])):
             continue
         kept = [name for name in hook.get("if_kept", []) + hook.get("if_not_kept", [])
@@ -363,9 +386,10 @@ def run(event, payload, data):
             own.counters.pop(name, None)
         if "say" in hook:
             said.append(fill(hook["say"], values, data["texts"]))
-        if "tell_main" in hook and agent:
+        if "tell_main" in hook and (agent or event not in SPEAK):
             write(STATE / "{}.{}.{}.notice".format(digest(session), digest(agent), number),
-                  {"text": hook["tell_main"], "values": values, "agent": agent, "missing": hook.get("if_missing")})
+                  {"text": hook["tell_main"], "values": values, "agent": agent,
+                   "missing": hook.get("if_missing") if agent else None})
         denied = denied or fill(hook.get("deny", ""), values, data["texts"])
     own.save()
     return said, denied
@@ -412,13 +436,25 @@ def take_notices(session, data, room):
 
 
 def answer(event, text, denied=""):
-    output = {"hookEventName": event}
-    if text:
-        output["additionalContext"] = "[repo-reflex {}] {}".format(event, text[:MAX_TEXT])
-    if denied:
-        output.update(permissionDecision="deny", permissionDecisionReason="[repo-reflex] " + denied[:MAX_TEXT])
-    if text or denied:
-        print(json.dumps({"hookSpecificOutput": output}))
+    """Print what Claude Code expects at this event, or nothing."""
+    text = "[repo-reflex {}] {}".format(event, text[:MAX_TEXT]) if text else ""
+    denied = "[repo-reflex] " + denied[:MAX_TEXT] if denied else ""
+    if event == "PreCompact" and text and not denied:
+        print(text)  # plain text here is an instruction for the summary
+        return
+    result, output = {}, {}
+    if text and event in SPEAK:
+        output["additionalContext"] = text
+    if denied and event in DENY_PERMISSION:
+        output.update(permissionDecision="deny", permissionDecisionReason=denied)
+    elif denied and event in DENY_DECISION:
+        output["decision"] = {"behavior": "deny", "message": denied}
+    elif denied and event in DENY_BLOCK:
+        result = {"decision": "block", "reason": denied}
+    if output:
+        result["hookSpecificOutput"] = {"hookEventName": event, **output}
+    if result:
+        print(json.dumps(result))
 
 
 def main():

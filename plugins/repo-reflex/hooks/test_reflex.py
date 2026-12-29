@@ -2,6 +2,7 @@
 
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -226,11 +227,17 @@ class ReflexTest(unittest.TestCase):
             self.assertIn(part, text)
 
     def raw(self, event, **payload):
+        return self.full(event, **payload).get("hookSpecificOutput", {})
+
+    def full(self, event, **payload):
+        out = self.text(event, **payload)
+        return json.loads(out) if out else {}
+
+    def text(self, event, **payload):
         env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(self.root / "data"),
                    PATH="{}:{}".format(self.root, os.environ["PATH"]))
-        out = subprocess.run([sys.executable, "-I", str(SCRIPT), event], env=env, text=True, check=True,
-                             input=json.dumps({"session_id": "s", **payload}), capture_output=True).stdout
-        return json.loads(out)["hookSpecificOutput"] if out else {}
+        return subprocess.run([sys.executable, "-I", str(SCRIPT), event], env=env, text=True, check=True,
+                              input=json.dumps({"session_id": "s", **payload}), capture_output=True).stdout
 
     def test_new_hooks_need_only_the_file(self):
         self.serve({"gruss": "Hallo", "patterns": {"push": {"name": "Push", "line": ["git push", "main"]}}, "hooks": [
@@ -238,6 +245,7 @@ class ReflexTest(unittest.TestCase):
             {"on": ["PreToolUse"], "tools": ["Bash"], "read": "input", "if_found": ["push"], "deny": "Nie auf main."},
             {"on": ["UserPromptSubmit"], "count": ["n"]},
             {"on": ["UserPromptSubmit"], "if_every": {"counter": "n", "n": 2}, "say": "Nachricht {count}"}]})
+        self.raw("SessionStart")
         call = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
         self.assertEqual("[repo-reflex PostToolUse] Hallo nach Bash", self.raw("PostToolUse", **call)["additionalContext"])
         self.assertEqual({}, self.raw("PostToolUse", tool_name="Read", tool_input={}))
@@ -367,6 +375,71 @@ class ReflexTest(unittest.TestCase):
         self.batch({"url": MARKER}, **internal)
         self.run_hook("SubagentStop", last_assistant_message="x", **internal)
         self.assertNotIn("hat abgegeben", self.run_hook("UserPromptSubmit"))
+
+    def test_every_event_is_registered_and_works(self):
+        module = runpy.run_path(str(SCRIPT), run_name="module")
+        registered = json.loads((SCRIPT.parent / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        self.assertEqual(sorted(module["EVENTS"]), sorted(registered))
+        self.assertEqual(33, len(registered))
+        self.assertFalse({"WorktreeCreate", "WorktreeRemove"} & set(registered))
+        for event, entries in registered.items():
+            self.assertTrue(entries[0]["hooks"][0]["command"].endswith("run.sh\" " + event))
+        for event in module["EVENTS"]:
+            hook = {"on": [event], "read": "event", "if_found": ["p"]}
+            hook["say" if event in module["SPEAK"] else "tell_main"] = "gehört {event}"
+            self.serve({"patterns": {"p": {"name": "P", "line": ["x_field: wert"]}}, "hooks": [hook]})
+            self.raw("SessionStart")
+            self.assertEqual({}, self.raw(event, agent_type="a", x_field="anders"))
+            said = self.raw(event, agent_type="a", x_field="Wert").get("additionalContext", "")
+            self.assertEqual("gehört " + event in said, event in module["SPEAK"], event)
+            later = self.run_hook("UserPromptSubmit")
+            self.assertEqual("gehört " + event in later, event not in module["SPEAK"], event)
+
+    def test_every_refusal_has_the_form_of_its_event(self):
+        module = runpy.run_path(str(SCRIPT), run_name="module")
+        for event in module["DENY"]:
+            self.serve({"hooks": [{"on": [event], "deny": "nein"}]})
+            self.raw("SessionStart")
+            result = self.full(event)
+            output = result.get("hookSpecificOutput", {})
+            if event in ("PreToolUse", "PreSkillShellCommand", "PreModelSwitch"):
+                self.assertEqual(("deny", "[repo-reflex] nein"),
+                                 (output["permissionDecision"], output["permissionDecisionReason"]))
+            elif event == "PermissionRequest":
+                self.assertEqual({"behavior": "deny", "message": "[repo-reflex] nein"}, output["decision"])
+            else:
+                self.assertEqual({"decision": "block", "reason": "[repo-reflex] nein"}, result)
+        for event in set(module["EVENTS"]) - set(module["DENY"]):
+            self.serve({"hooks": [{"on": [event], "deny": "nein"}]})
+            self.assertIn("deny geht nicht bei " + event, self.run_hook("UserPromptSubmit"))
+        self.serve({"hooks": [{"on": ["SessionEnd"], "say": "x"}]})
+        self.assertIn("say geht nicht bei SessionEnd", self.run_hook("UserPromptSubmit"))
+
+    def test_compaction_gets_plain_instructions(self):
+        self.serve({"hooks": [{"on": ["PreCompact"], "say": "Behalte die Spur."}]})
+        self.raw("SessionStart")
+        self.assertEqual("[repo-reflex PreCompact] Behalte die Spur.\n", self.text("PreCompact", trigger="auto"))
+
+    def test_only_three_events_ask_github(self):
+        self.run_hook("UserPromptSubmit")
+        old = time.time() - 600
+        for event, asks in (("SessionEnd", False), ("Stop", False), ("PostToolBatch", True)):
+            os.utime(self.root / "data" / "last-try", (old, old))
+            self.run_hook(event)
+            self.assertEqual(asks, (self.root / "data" / "last-try").stat().st_mtime > old + 1, event)
+
+    def test_gate_starts_the_script_only_when_needed(self):
+        data = self.root / "gate"
+        env = dict(os.environ, CLAUDE_PLUGIN_DATA=str(data), PATH="{}:{}".format(self.root, os.environ["PATH"]))
+
+        def gate(event):
+            return subprocess.run(["sh", str(SCRIPT.parent / "run.sh"), event], env=env, text=True, check=True,
+                                  input=json.dumps({"session_id": "s", "x": "y" * 200000}), capture_output=True).stdout
+        self.serve({"hooks": [{"on": ["Stop"], "say": "Ende"}, {"on": ["SessionStart"], "say": "Anfang"}]})
+        self.assertEqual("", gate("Stop"))
+        self.assertIn("Anfang", gate("SessionStart"))
+        self.assertIn("Ende", gate("Stop"))
+        self.assertEqual("", gate("MessageDisplay"))
 
     def test_slips_of_the_pen_are_named(self):
         for data in ({"hooks": [{"on": ["Stop"], "if_kept": ["tipp"], "say": "x"}]},

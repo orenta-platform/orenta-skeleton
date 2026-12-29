@@ -1,112 +1,25 @@
 {
   "location": "https://claude.ai/artifact/5Z7jQspkE4bCYSw2SrcE91",
   "text": "Wende das Konzept auf diesen Schritt an, wenn du am Projekt Orenta arbeitest. Inhaltsverzeichnis: {location}.",
-  "events": [
-    "SessionStart",
-    "UserPromptSubmit",
-    "SubagentStart",
-    "PostToolBatch"
-  ],
-  "answer": {
-    "marker": [
-      "5Z7jQspkE4bCYSw2SrcE91",
-      "orenta-platform/"
-    ],
-    "text": "Unter der Antwort fehlt: {missing}. Hole es jetzt nach und gib nur die Ergänzung aus, nicht die ganze Antwort nochmals. Was du nicht mehr belegen kannst, kennzeichnest du als nachgetragen oder geschätzt. Inhaltsverzeichnis: {location}.",
-    "checks": [
-      {
-        "name": "Schrittzeile",
-        "line": [
-          "Schritt",
-          " | ",
-          ":"
-        ],
-        "not": [
-          "Anwendung bestätigt"
-        ]
-      }
-    ]
+  "abgabe": "Der Agent {agent} hat abgegeben. In seinem Bericht und in dem, was er geschrieben hat, fehlt: {missing}. Prüfe seine Spur, bevor du das Ergebnis verwendest.",
+  "events": ["SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolBatch"],
+  "patterns": {
+    "orenta": {"name": "Arbeit an Orenta", "any": ["5Z7jQspkE4bCYSw2SrcE91", "orenta-platform/"]},
+    "schrittzeile": {"name": "Schrittzeile", "line": ["Schritt", " | "], "any": [":", "$(date"], "not": ["Anwendung bestätigt"]},
+    "bestaetigung": {"name": "Bestätigung mit der geltenden Reflexliste 25.12.2026-1", "line": ["Anwendung bestätigt", " | ", "25.12.2026-1"]},
+    "reflexliste": {"name": "Abgleich der Reflexliste zu", "any": ["ausgelöst", "nachgeholt", "trifft nicht zu"], "each": ["R33", "R42", "R47", "R53", "R60", "R63", "R65", "R71", "R72", "R73", "R76", "R79", "R80", "R83", "R85", "R87", "R93", "R97", "R99", "R102", "R106", "R118", "R119"]}
   },
-  "agent": {
-    "marker": [
-      "5Z7jQspkE4bCYSw2SrcE91",
-      "orenta-platform/"
-    ],
-    "during": {
-      "name": "Schrittzeile",
-      "line": [
-        "Schritt",
-        " | "
-      ],
-      "any": [
-        ":",
-        "$(date"
-      ],
-      "not": [
-        "Anwendung bestätigt"
-      ],
-      "after": 6,
-      "text": "Seit {count} Runden mit Werkzeugaufrufen hast du keine Schrittzeile geschrieben. Schreib sie jetzt, mit abgefragter Uhrzeit."
-    },
-    "handover": {
-      "text": "Der Agent {agent} hat abgegeben. In seinem Bericht und in dem, was er geschrieben hat, fehlt: {missing}. Prüfe seine Spur, bevor du das Ergebnis verwendest.",
-      "checks": [
-        {
-          "name": "Schrittzeile",
-          "line": [
-            "Schritt",
-            " | "
-          ],
-          "any": [
-            ":",
-            "$(date"
-          ],
-          "not": [
-            "Anwendung bestätigt"
-          ]
-        },
-        {
-          "name": "Bestätigung mit der geltenden Reflexliste 25.12.2026-1",
-          "line": [
-            "Anwendung bestätigt",
-            " | ",
-            "25.12.2026-1"
-          ]
-        },
-        {
-          "name": "Abgleich der Reflexliste zu",
-          "any": [
-            "ausgelöst",
-            "nachgeholt",
-            "trifft nicht zu"
-          ],
-          "each": [
-            "R33",
-            "R42",
-            "R47",
-            "R53",
-            "R60",
-            "R63",
-            "R65",
-            "R71",
-            "R72",
-            "R73",
-            "R76",
-            "R79",
-            "R80",
-            "R83",
-            "R85",
-            "R87",
-            "R93",
-            "R97",
-            "R99",
-            "R102",
-            "R106",
-            "R118",
-            "R119"
-          ]
-        }
-      ]
-    }
-  }
+  "hooks": [
+    {"note": "Ort des Inhaltsverzeichnisses vorlegen (R121)", "on": ["SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolBatch"], "say": "{text}"},
+    {"note": "Ab hier geht es in dieser Sitzung um Orenta", "on": ["PostToolBatch"], "read": "input", "keep": ["orenta"]},
+    {"note": "Schrittzeile unter jeder Antwort", "on": ["Stop"], "who": "main", "read": "answer", "if_kept": ["orenta"], "if_missing": ["schrittzeile"], "say": "Unter der Antwort fehlt: {missing}. Hole es jetzt nach und gib nur die Ergänzung aus, nicht die ganze Antwort nochmals. Was du nicht mehr belegen kannst, kennzeichnest du als nachgetragen oder geschätzt. Inhaltsverzeichnis: {location}."},
+    {"note": "Agent beginnt oder wird fortgesetzt: neue Arbeit", "on": ["SubagentStart"], "who": "agent", "forget": ["schrittzeile", "bestaetigung", "reflexliste", "abgegeben", "gearbeitet"], "reset": ["runden"]},
+    {"note": "Was der Agent schreibt, zählt als Spur", "on": ["PostToolBatch"], "who": "agent", "read": "input", "keep": ["schrittzeile", "bestaetigung", "reflexliste"], "count": ["runden"], "mark": ["gearbeitet"]},
+    {"on": ["PostToolBatch"], "who": "agent", "read": "input", "if_found": ["schrittzeile"], "reset": ["runden"]},
+    {"note": "Agent erinnern, wenn lange keine Schrittzeile kam (R102)", "on": ["PostToolBatch"], "who": "agent", "if_kept": ["orenta"], "if_every": {"counter": "runden", "n": 6}, "say": "Seit {count} Runden mit Werkzeugaufrufen hast du keine Schrittzeile geschrieben. Schreib sie jetzt, mit abgefragter Uhrzeit."},
+    {"note": "Abgabe mit Bericht: Abgleich gegen die Spur halten (R102)", "on": ["PreToolUse"], "who": "agent", "tools": ["SubagentHandback"], "read": "input", "keep": ["schrittzeile", "bestaetigung", "reflexliste"], "mark": ["abgegeben"]},
+    {"on": ["PreToolUse"], "who": "agent", "tools": ["SubagentHandback"], "if_kept": ["orenta", "gearbeitet"], "if_missing": ["schrittzeile", "bestaetigung", "reflexliste"], "tell_main": "{abgabe}"},
+    {"note": "Abgabe ohne Berichtswerkzeug", "on": ["SubagentStop"], "who": "agent", "read": "answer", "keep": ["schrittzeile", "bestaetigung", "reflexliste"]},
+    {"on": ["SubagentStop"], "who": "agent", "if_kept": ["orenta", "gearbeitet"], "if_not_kept": ["abgegeben"], "if_missing": ["schrittzeile", "bestaetigung", "reflexliste"], "tell_main": "{abgabe}"}
+  ]
 }

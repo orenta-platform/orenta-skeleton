@@ -143,11 +143,11 @@ python3 -m unittest discover -s .claude/hooks
 
 ### Felder in der Schrittzeile des Hauptgesprächs
 
-Diese Form erkennen die Hooks von Orenta. Fehlt ein Feld, kommt am Ende der Antwort eine Meldung.
+Diese Form erkennen die Hooks von Orenta an den Mustern `reflexe_feld` und `journale_feld`; der Name des Felds darf fett sein. Fehlt ein Feld, kommt am Ende der Antwort eine Meldung. Diese Tabelle zieht ins Konzept um, Teil «Vorlagen», sobald der Eigentümer den Text dort angenommen hat; dann steht hier nur noch der Verweis.
 
 | Feld | Form |
 | --- | --- |
-| Abgleich (R102) | `Reflexe: 52 von 52 abgeglichen, ‹n› ausgelöst, Spur in ‹Ort›`; dazu die Urteile seit der letzten Nachricht in einer Werkzeugeingabe |
+| Abgleich (R102) | `Reflexe: ‹Zahl› von ‹Zahl› abgeglichen, ‹n› ausgelöst, Spur in ‹Ort›`, ‹Zahl› ist die der Einträge der geltenden Reflexliste; dazu die Urteile seit der letzten Nachricht in einer Werkzeugeingabe |
 | Journale (R101) | `Journale: ‹Nummern, z. B. M29-1›`, `Journale: Auftrag ‹Nummer›` oder `Journale: Arbeit läuft noch` |
 
 ### Das Plugin ändern

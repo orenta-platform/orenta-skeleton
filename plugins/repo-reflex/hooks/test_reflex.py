@@ -120,7 +120,8 @@ class ReflexTest(unittest.TestCase):
 
     def test_main_check_is_there(self):
         self.batch({"url": MARKER}, {"content": TRACE})
-        self.assertEqual("", self.stop("Text\n" + CHECKED + LOGGED))
+        for name in ("Reflexe:", "**Reflexe:**", "**Reflexe**:"):
+            self.assertEqual("", self.stop("Text\n" + CHECKED.replace("Reflexe:", name) + LOGGED), name)
 
     def test_main_check_may_be_written_in_parts(self):
         half = len(RULES) // 2
@@ -142,7 +143,9 @@ class ReflexTest(unittest.TestCase):
     def test_main_field_says_not_checked(self):
         self.batch({"url": MARKER, "content": TRACE})
         for field in ("nicht abgeglichen", "nicht abgeglichen, 0 ausgelöst, Spur in x, nötig: " + COUNT):
-            self.assertEqual("[repo-reflex Stop] " + UNCHECKED, self.stop(STEP + LOGGED + " | Reflexe: " + field), field)
+            for name in ("Reflexe:", "**Reflexe:**", "**Reflexe**:"):
+                text = self.stop("{}{} | {} {}".format(STEP, LOGGED, name, field))
+                self.assertEqual("[repo-reflex Stop] " + UNCHECKED, text, name + field)
 
     def test_main_trace_is_missing(self):
         self.batch({"url": MARKER})
@@ -171,15 +174,21 @@ class ReflexTest(unittest.TestCase):
         self.assertEqual(1, text.count("Unter der Antwort fehlt: "))
         self.assertEqual(1, text.count(MARKER))
         self.assertIn("fehlt: Schrittzeile. ", text)
-        self.assertTrue(text.endswith("Es fehlt auch: Abgleich der Reflexliste; Journale. "
+        self.assertTrue(text.endswith("In die Schrittzeile gehören auch: Abgleich der Reflexliste; Journale. "
                                       "Lies das Konzept und befolge R102 und R101."))
         self.assertEqual("", self.stop("fertig", stop_hook_active=True))
 
     def test_main_journals_field(self):
         self.batch({"url": MARKER, "content": TRACE})
         for field in ("M29-1 bis M29-3", "Auftrag 470", "Arbeit läuft noch"):
-            self.assertEqual("", self.stop(CHECKED + " | Journale: " + field), field)
-        for answer in (CHECKED, CHECKED + " | Journale: ", CHECKED + " | Journale: offen", CHECKED + "\nJournale: M29-1"):
+            for name in ("Journale:", "**Journale:**", "**Journale**:"):
+                self.assertEqual("", self.stop("{} | {} {}".format(CHECKED, name, field)), name + field)
+        for digit in range(1, 10):
+            for field in ("M{}-1", "Auftrag {}"):
+                self.assertEqual("", self.stop(CHECKED + " | Journale: " + field.format(digit)), field.format(digit))
+        for answer in (CHECKED, CHECKED + " | Journale: ", CHECKED + " | Journale: offen", CHECKED + "\nJournale: M29-1",
+                       CHECKED + " | Journale: mache ich später", CHECKED + " | Journale: Auftrag folgt",
+                       CHECKED + " | **Journale:** mache ich später", CHECKED + " | M29-1 | Journale: folgt"):
             self.assertEqual("[repo-reflex Stop] " + UNLOGGED, self.stop(answer), answer)
 
     def test_main_check_and_journals_missing_give_one_message(self):

@@ -2,6 +2,8 @@
 
 Ein Plugin, das Hooks ausführt, die Dateien im Repo als Text beschreiben. In welchen Projekten es arbeitet, welche Hooks es gibt, worauf sie achten und was sie sagen, steht nur in diesen Dateien. Wer etwas ändert, ändert eine Datei; das Plugin bleibt, wie es ist.
 
+Wer am Plugin oder an den Hooks weiterarbeitet, liest zuerst [Weiterarbeiten](#weiterarbeiten).
+
 - **Einstieg:** `source.json` im Plugin nennt eine einzige Datei (Repo, Branch, Pfad), den Einstieg. Er nennt die Projekte und wo deren Dateien liegen. Zieht die Datei eines Projekts um, ändert man nur den Einstieg.
 - **Überall gleich:** Das Plugin ist im Claude-Konto gespeichert; der Einstieg gilt darum in jedem Gespräch, in dem das Plugin läuft.
 - Alle genannten Repos müssen öffentlich lesbar sein.
@@ -106,3 +108,64 @@ Nicht jedes Ereignis kommt in jeder Umgebung vor. FileChanged meldet nur Dateien
 - Ein `deny` ohne Bedingung bei UserPromptSubmit sperrt jede Nachricht in allen Gesprächen, bis die Datei berichtigt ist; bei TeammateIdle oder TaskCompleted wird die Arbeit nie fertig.
 - Ist GitHub nicht erreichbar und keine Kopie da, wartet jede Nachricht einige Sekunden.
 - Es braucht `sh`, `grep`, `python3` und `curl`.
+
+## Weiterarbeiten
+
+**Warum ein Plugin:** Hooks aus `.claude/settings.json` liefen in Cloud-Gesprächen eines Claude-Projekts nicht, Hooks aus einem Plugin schon (beobachtet am 28.12.2026).
+
+### Wo was steht
+
+| Was | Ort |
+| --- | --- |
+| Projekte und Geltung | `.claude/repo-reflex.json` |
+| Muster und Hooks von Orenta, je mit Begründung in `note` | `.claude/reflexes.json` |
+| Code | `hooks/reflex.py`, Vorprüfung `hooks/run.sh`, angemeldete Ereignisse `hooks/hooks.json` |
+| erwartetes Verhalten, Fall für Fall | `hooks/test_reflex.py` |
+| Hook für Sitzungen im Repo selbst | `.claude/hooks/concept_reminder.py` |
+| Gründe der Änderungen | [Pull Requests](https://github.com/orenta-platform/orenta-skeleton/pulls?q=is%3Apr+repo-reflex), dazu Nummer 7, und die Commits |
+| Regeln, Entscheide, Befunde, Übergabe | über das Inhaltsverzeichnis; sein Link ist `location` in `.claude/reflexes.json`. Im Driftjournal nach «repo-reflex» und «Hook-» suchen |
+
+### Einen Hook ändern (ohne neues Plugin)
+
+1. `.claude/reflexes.json` ändern und in `hooks/test_reflex.py` einen Fall dazu schreiben. Eine neue Reflexliste braucht die Version in `name` und `line` von `bestaetigung` und die Einträge in `each` von `reflexliste`.
+2. Tests laufen lassen, Pull Request, zusammenführen. Die CI führt diese Tests nicht aus:
+
+```sh
+python3 -m unittest discover -s plugins/repo-reflex/hooks
+python3 -m unittest discover -s .claude/hooks
+```
+
+### Das Plugin ändern
+
+1. Code, Tests und dieses README ändern, `version` in `.claude-plugin/plugin.json` erhöhen, `claude plugin validate plugins/repo-reflex`.
+2. Zusammenführen, dann packen:
+
+```sh
+rm -rf /tmp/pack && cp -r plugins/repo-reflex /tmp/pack && cp LICENSE /tmp/pack/
+rm -f /tmp/pack/hooks/test_reflex.py /tmp/repo-reflex.plugin
+(cd /tmp/pack && zip -qr /tmp/repo-reflex.plugin . -x "*__pycache__*")
+```
+
+3. Auf der Plugin-Seite von Claude die alte Version entfernen und die Datei hochladen. Laufende Gespräche behalten die alte Version.
+4. Neue Felder erst danach in den Dateien verwenden; eine ältere Version meldet sie als Fehler.
+
+### Im echten Gespräch prüfen
+
+Die Tests ersetzen das nicht. In einem neuen Gespräch im Projekt:
+
+> Lass einen Agenten die Datei README.md in orenta-platform/orenta-skeleton lesen und in zwei Sätzen zusammenfassen. Nenne danach wörtlich jeden Hinweis, der mit [repo-reflex beginnt.
+
+Zu erwarten sind Hinweise von SessionStart, UserPromptSubmit und PostToolBatch, beim Agenten von SubagentStart, und eine Meldung, wenn im Auftrag, im Bericht des Agenten oder unter der Antwort etwas fehlt.
+
+### Was nicht im Handbuch auffällt
+
+- UserPromptSubmit kommt auch, wenn ein Agent abgibt; SubagentStart auch, wenn ein Agent fortgesetzt wird. Beides ist im Code und in den Hooks berücksichtigt.
+- Ein Agent im Hintergrund gibt über das Werkzeug `SubagentHandback` ab; der Bericht steht in dessen Eingabe, nicht in der letzten Antwort.
+- Das Werkzeug zum Beauftragen heisst `Agent` (vor Claude Code 2.1.63 `Task`).
+- `test_nothing_of_the_file_is_in_the_script` schlägt auch an, wenn ein Wort aus der Datei zufällig im Code vorkommt.
+
+### Geprüft und verworfen
+
+- **Ort des Einstiegs im Claude-Gedächtnis:** Im Handbuch fand sich kein Weg, auf dem ein Hook es lesen kann.
+- **Einstellung des Plugins (`userConfig`):** Ob die Werte Cloud-Gespräche erreichen, ist nicht belegt. Nicht nötig, denn `source.json` lässt sich vermutlich auf der Plugin-Seite unter «Bearbeiten» ändern (nicht ausprobiert), und `moved` deckt den Umzug ab.
+- **WorktreeCreate selbst nachbauen:** Verlöre, was Claude Code dort sonst tut, etwa `.worktreeinclude`.

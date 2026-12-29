@@ -14,6 +14,8 @@ skeleton needs its own name.
 | `trust/` | public keys compiled into every image (owner review required) |
 | `signature/` | verification of SSHSIG signatures (`ssh-keygen -Y sign`) against those keys |
 | `maintainer/` | infra maintainer (fixed code, signed manifest); so far mode observe |
+| `plugins/repo-reflex/` | Claude plugin that runs the hooks described in `.claude/`; its README also says how to maintain it |
+| `.claude/` | `repo-reflex.json` (projects), `reflexes.json` (hooks), hook and agents for sessions in this repository |
 | `.github/workflows/` | build workflow: native images, ghcr.io, cosign keyless |
 
 ## Images

@@ -130,7 +130,8 @@ Für die Arbeit im Repo gilt `CLAUDE.md`. Alle Befehle laufen ab der Wurzel des 
 ### Einen Hook ändern (ohne neues Plugin)
 
 1. `.claude/reflexes.json` ändern und in `hooks/test_reflex.py` einen Fall dazu schreiben. Nutzt er ein Ereignis, das im Einstieg unter «Ohne Aktion» steht, es dort streichen.
-   - **Neue Reflexliste:** die Version in `name` und `line` von `bestaetigung` und die Einträge in `each` von `reflexliste`.
+   - **Neue Reflexliste:** die Version in `name` und `line` von `bestaetigung`, gleich darunter bei `reflexe_feld` die Zahl der Einträge («52 von 52 abgeglichen»), dazu die Regeln in `each` von `reflexliste`. Die Zahl zählt Einträge, `each` nennt Regeln; eine Regel kann mehrere Einträge haben.
+   - **Neuer Ort eines Journals:** Kennung und Link in `any` von `zeitjournal` oder `driftjournal`.
    - **Neuer Ort des Inhaltsverzeichnisses:** `location` und das Muster `orenta`, dazu `recognise` im Einstieg.
    - **Neuer Text auf oberster Ebene:** auch in `.claude/hooks/test_concept_reminder.py` nennen, dort sind die Teile aufgezählt.
 2. Tests laufen lassen, Pull Request, zusammenführen. Die CI führt diese Tests nicht aus:
@@ -139,6 +140,15 @@ Für die Arbeit im Repo gilt `CLAUDE.md`. Alle Befehle laufen ab der Wurzel des 
 python3 -m unittest discover -s plugins/repo-reflex/hooks
 python3 -m unittest discover -s .claude/hooks
 ```
+
+### Felder in der Schrittzeile des Hauptgesprächs
+
+Diese Form erkennen die Hooks von Orenta. Fehlt ein Feld, kommt am Ende der Antwort eine Meldung.
+
+| Feld | Form |
+| --- | --- |
+| Abgleich (R102) | `Reflexe: 52 von 52 abgeglichen, ‹n› ausgelöst, Spur in ‹Ort›`; dazu die Urteile seit der letzten Nachricht in einer Werkzeugeingabe |
+| Journale (R101) | `Journale: ‹Nummern, z. B. M29-1›`, `Journale: Auftrag ‹Nummer›` oder `Journale: Arbeit läuft noch` |
 
 ### Das Plugin ändern
 

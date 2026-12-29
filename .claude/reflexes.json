@@ -5,7 +5,7 @@
   "events": ["SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolBatch"],
   "patterns": {
     "orenta": {"name": "Arbeit an Orenta", "any": ["5Z7jQspkE4bCYSw2SrcE91", "orenta-platform/"]},
-    "schrittzeile": {"name": "Schrittzeile", "line": ["Schritt ", " | "], "any": [":", "$(date"], "not": ["Anwendung bestätigt"]},
+    "schrittzeile": {"name": "Schrittzeile", "line": ["Schritt", " | "], "any": [":", "$(date"], "not": ["Anwendung bestätigt", "Schritte:"]},
     "bestaetigung": {"name": "Bestätigung mit der geltenden Reflexliste 25.12.2026-1", "line": ["Anwendung bestätigt", " | ", "25.12.2026-1"]},
     "reflexliste": {"name": "Abgleich der Reflexliste zu", "any": ["ausgelöst", "nachgeholt", "trifft nicht zu"], "each": ["R33", "R42", "R47", "R53", "R60", "R63", "R65", "R71", "R72", "R73", "R76", "R79", "R80", "R83", "R85", "R87", "R93", "R97", "R99", "R102", "R106", "R118", "R119"]}
   },

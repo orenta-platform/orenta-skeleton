@@ -97,7 +97,7 @@ Nicht jedes Ereignis kommt in jeder Umgebung vor. FileChanged meldet nur Dateien
 ## Grenzen
 
 - Neue Fähigkeiten, die oben nicht stehen, brauchen eine neue Version des Plugins, siehe [Das Plugin ändern](#das-plugin-ändern).
-- Es sieht nur, ob Angaben dastehen, nicht ob sie stimmen.
+- Es sieht nur, ob Angaben dastehen, nicht ob sie stimmen: Eine alte Reflexliste, zwei ungleiche Zahlen oder ein Abgleich, in dem Einträge fehlen, fallen ihm nicht auf. Das prüft, wer die Spur liest.
 - Was ein Skript in eine Datei schreibt, sieht es nicht, nur was in der Werkzeugeingabe selbst steht.
 - Gibt ein Agent einem anderen einen Auftrag, geht `tell_main` trotzdem an das Hauptgespräch.
 - Es liest Werkzeugeingaben, Nachrichten und Antworten lokal und sendet nichts davon. Gespeichert werden nur Namen, Zähler und Texte aus der Datei, dazu Art und Kennung eines Agenten, für den eine Meldung offen ist.
@@ -131,7 +131,7 @@ Für die Arbeit im Repo gilt `CLAUDE.md`. Alle Befehle laufen ab der Wurzel des 
 ### Einen Hook ändern (ohne neues Plugin)
 
 1. `.claude/reflexes.json` ändern und in `hooks/test_reflex.py` einen Fall dazu schreiben. Nutzt er ein Ereignis, das im Einstieg unter «Ohne Aktion» steht, es dort streichen.
-   - **Neue Reflexliste:** nichts von Hand, siehe [Formen neu erzeugen](#formen-neu-erzeugen); ebenso bei einer neuen Form in den Vorlagen.
+   - **Neue Reflexliste oder neue Fassung des Konzepts:** nichts zu tun. Nur eine neue Form in den Vorlagen braucht eine Änderung, siehe [Formen neu erzeugen](#formen-neu-erzeugen).
    - **Neuer Ort eines Journals:** Kennung und Link in `any` von `zeitjournal` oder `driftjournal`.
    - **Neuer Ort des Inhaltsverzeichnisses:** `location` und das Muster `orenta`, dazu `recognise` im Einstieg.
    - **Neuer Text auf oberster Ebene:** auch in `.claude/hooks/test_concept_reminder.py` nennen, dort sind die Teile aufgezählt.
@@ -145,15 +145,17 @@ python3 -m unittest discover -s .claude/scripts
 
 ### Formen neu erzeugen
 
-Welche Form Schrittzeile, Bestätigung und die Felder unter einer Antwort haben, steht nur im Konzept, Teil «Vorlagen»; Version und Einträge der Reflexliste stehen nur an deren Ort. Zu beiden führt das Inhaltsverzeichnis. Die Muster dazu in `.claude/reflexes.json` sind eine erzeugte Ansicht: `ansicht` nennt sie, ihre Quellen und die Fassung. Von Hand ändert man sie nie, ein Test meldet das.
+Welche Form Schrittzeile, Bestätigung und die Felder unter einer Antwort haben, steht nur im Konzept, Teil «Vorlagen»; dorthin führt das Inhaltsverzeichnis. Die Muster dazu in `.claude/reflexes.json` sind eine erzeugte Ansicht: `ansicht` nennt sie und ihre Quelle. Von Hand ändert man sie nie, ein Test meldet das.
 
-Nach jeder neuen Fassung der Vorlagen oder der Reflexliste beide als Markdown exportieren (das Konzept ganz, von der Reflexliste ihren Teil) und:
+Die Muster kennen nur die Form. Version, Länge und Einträge der Reflexliste und die Fassung des Konzepts stehen nur an deren Ort und gehören nicht in die Datei; auch das meldet ein Test.
+
+Ändert sich eine Form in den Vorlagen, das Konzept ganz als Markdown exportieren und:
 
 ```sh
-python3 .claude/scripts/generate_patterns.py --konzept KONZEPT.md --reflexliste REFLEXLISTE.md
+python3 .claude/scripts/generate_patterns.py --konzept KONZEPT.md
 ```
 
-- `--check` ändert nichts und meldet, ob die Datei den Quellen entspricht. Ohne Export merkt kein Test, dass sich eine Quelle geändert hat; die Dokumente sind nicht öffentlich lesbar.
+- `--check` ändert nichts und meldet, ob die Datei der Quelle entspricht. Ohne Export merkt kein Test, dass sich eine Form geändert hat; das Konzept ist nicht öffentlich lesbar.
 - Findet das Skript eine Form nicht mehr, bricht es ab und ändert nichts.
 
 ### Das Plugin ändern

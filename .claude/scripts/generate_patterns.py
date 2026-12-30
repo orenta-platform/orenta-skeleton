@@ -1,12 +1,15 @@
 """Generate the patterns in .claude/reflexes.json that recognise forms of the concept.
 
-The forms have one place, the templates of the concept; the entries of the reflex list have theirs. This script reads
-both from exported Markdown files and writes the patterns from them, so that nobody keeps a second copy by hand. What
-it writes is a view. The text "ansicht" in the file names the sources and carries a checksum of the patterns.
+The forms have one place, the templates of the concept. This script reads them from an exported Markdown file and
+writes the patterns from them, so that nobody keeps a second copy by hand. What it writes is a view. The text
+"ansicht" in the file names the source and carries a checksum of the patterns.
 
-  python3 .claude/scripts/generate_patterns.py --konzept FILE --reflexliste FILE [--check]
+  python3 .claude/scripts/generate_patterns.py --konzept FILE [--check]
 
---check writes nothing and fails if the file is not what the sources give.
+The patterns know forms only. The version, the length and the entries of the reflex list and the edition of the concept
+change without the forms; they stay at their own place and must not get into the file.
+
+--check writes nothing and fails if the file is not what the source gives.
 
 What is decided here is only how strictly a form is recognised, for example that the name of a field may be bold.
 """
@@ -23,7 +26,7 @@ RESULT, ANSWER = "Ergebnis des Agenten", "Antwort des Hauptgesprächs"
 VIEW, SUM = "ansicht", " Prüfsumme: "
 SEPARATOR = " | "
 SHELL_TIME = "$(date"  # a step line written by a command does not show its time yet
-FINDING = "M"  # first letter of the number of a finding; the templates do not say it
+FINDINGS, RULE = ("M", "B"), "R"  # first letters of the numbers of findings (old, new) and rules; not in the templates
 HOLE = "\0"
 
 
@@ -87,18 +90,14 @@ def names(name):
     return [name, name + "**", name[:-1] + "**:"]
 
 
-def read_list(text):
-    """Return version, number of entries and rules of the reflex list."""
-    version = need(re.search(r"^## Reflexliste, Version (\S+)", text, re.M), "Version der Reflexliste")[1]
-    entries = need(re.findall(r"^- \*\*(R\d+)\b", text, re.M), "Einträge der Reflexliste")
-    return version, len(entries), sorted(set(entries), key=lambda rule: int(rule[1:]))
+def numbered(text, digits="123456789"):
+    """Return the ways a text goes on with a number; which number it is does not matter."""
+    return [text + digit for digit in digits]
 
 
-def generate(concept, reflex_list):
+def generate(concept):
     """Return the patterns and the text that says where they come from."""
-    edition = need(re.search(r"^Geltende Fassung: (\S+)", concept, re.M), "Geltende Fassung des Konzepts")[1]
     result, reply = section(concept, RESULT), section(concept, ANSWER)
-    version, count, rules = read_list(reflex_list)
 
     heading = need(re.search(r"^## (\S+)\n(?=\S+ ‹n› \| )", result, re.M), "Überschrift über der Schrittzeile")[1]
     step = cells(result.split("## " + heading + "\n")[1].splitlines()[0])
@@ -108,39 +107,40 @@ def generate(concept, reflex_list):
 
     confirmation, start = line_with(result, lambda _, holes: holes == ["Version"], "Bestätigung mit der Version der Liste")
     confirm_word = need(confirmation[0][0], "Wort am Anfang der Bestätigung")
-    states = [cell[:-1].strip() for cell, _ in confirmation[start + 1:] if re.fullmatch(r"[^:\0]+ \0", cell)]
-    states = need([state for state in states if not any(other != state and other in state for other in states)],
-                  "Urteile in der Bestätigung")
+    list_word = need(confirmation[start][0].split(HOLE)[0], "Wort vor der Version der Liste")
+    # The last judgement is the one that only a list of judgements has: a step line names just what was triggered.
+    judged = need([cell[:-1].strip() for cell, _ in confirmation[start + 1:] if re.fullmatch(r"[^:\0]+ \0", cell)],
+                  "Urteile in der Bestätigung")[-1]
 
     all_of_all = "{0} von {0} ".format(HOLE)
     checked_name, checked, _ = field(reply, lambda cell, _: all_of_all in cell, "Feld mit «‹n› von ‹n› …»")
-    checked = checked.replace(HOLE, str(count), 2)
-    parts = [part.strip() for part in re.split("[{},]".format(HOLE), checked) if part.strip()]
-    verb = parts[0].split()[-1]
+    # what follows the two numbers; the numbers themselves belong to the list and may be any
+    parts = [part.strip() for part in re.split("[{},]".format(HOLE), checked.split(HOLE, 2)[2]) if part.strip()]
 
     logged_name, _, holes = field(reply, lambda cell, holes: cell.endswith(": " + HOLE) and "«" in holes[0],
                                   "Feld mit Angaben in «…»")
     said = re.findall(r"«([^»]*)»", holes[0])
-    values = [FINDING + "‹Nummer›"] + said
+    values = [letter + "‹Nummer›" for letter in FINDINGS] + said
     # a number has to follow, otherwise any word with that beginning would do
-    values = [value.split("‹")[0] + digit for value in values for digit in ("123456789" if "‹" in value else [""])]
+    values = [form for value in values for form in (numbered(value.split("‹")[0]) if "‹" in value else [value])]
 
     note = "erzeugt, siehe {}; nicht von Hand ändern".format(VIEW)
     patterns = {
         "schrittzeile": {"name": "Schrittzeile", "note": note, "line": [step_word, SEPARATOR],
                          "any": [clock[2], SHELL_TIME], "not": [confirm_word, heading + ":"]},
-        "bestaetigung": {"name": "Bestätigung mit der geltenden Reflexliste " + version, "note": note,
-                         "line": [confirm_word, SEPARATOR, version]},
+        "bestaetigung": {"name": "Bestätigung mit der Version der Reflexliste", "note": note,
+                         "line": [confirm_word, SEPARATOR], "any": numbered(list_word, "0123456789")},
         "reflexe_feld": {"name": "Abgleich der Reflexliste", "note": note, "line": [step_word, *parts],
-                         "any": names(checked_name),
-                         "not": ["{} nicht {}".format(name, verb) for name in names(checked_name)]},
+                         "any": [form for name in names(checked_name) for form in numbered(name + " ")]},
         "journale_feld": {"name": "Journale", "note": note, "line": [step_word],
                           "any": ["{} {}".format(name, value) for name in names(logged_name) for value in values]},
-        "reflexliste": {"name": "Abgleich der Reflexliste zu", "note": note, "any": states, "each": rules},
+        # It counts next to a rule or as a bold heading, but not in the confirmation or quoted, as in an order.
+        "reflexliste": {"name": "Abgleich der Reflexliste je Eintrag", "note": note, "line": [judged],
+                        "any": numbered(RULE) + [judged + "**"], "not": [confirm_word, "«{}»".format(judged)]},
     }
     view = ("Erzeugt von .claude/scripts/generate_patterns.py, nicht von Hand ändern: die Muster {}. Sie sind eine "
-            "Ansicht und kein eigener Ort (R47). Quellen: Konzept {}, Teil «Vorlagen», «{}» und «{}»; Reflexliste {} "
-            "mit {} Einträgen.").format(", ".join(patterns), edition, RESULT, ANSWER, version, count)
+            "Ansicht und kein eigener Ort (R47). Quelle: Konzept, Teil «Vorlagen», «{}» und «{}».").format(
+                ", ".join(patterns), RESULT, ANSWER)
     return patterns, view + SUM + checksum(patterns, view)
 
 
@@ -164,19 +164,18 @@ def put(text, patterns, view):
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--konzept", required=True, type=Path)
-    parser.add_argument("--reflexliste", required=True, type=Path)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--target", type=Path, default=TARGET, help=argparse.SUPPRESS)
     given = parser.parse_args(arguments)
     try:
-        sources = [path.read_text(encoding="utf-8") for path in (given.konzept, given.reflexliste)]
+        concept = given.konzept.read_text(encoding="utf-8")
         old = given.target.read_text(encoding="utf-8")
-        new = put(old, *generate(*sources))
+        new = put(old, *generate(concept))
     except (OSError, ValueError, SourceError) as error:
         print("Fehler:", error, file=sys.stderr)
         return 2
     if given.check:
-        print("entspricht den Quellen" if new == old else "entspricht NICHT den Quellen, neu erzeugen")
+        print("entspricht der Quelle" if new == old else "entspricht NICHT der Quelle, neu erzeugen")
         return int(new != old)
     given.target.write_text(new, encoding="utf-8")
     print("erzeugt" if new != old else "unverändert")

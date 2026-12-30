@@ -17,18 +17,19 @@ SCRIPT = HERE / "reflex.py"
 CONFIG = HERE.parents[2] / ".claude" / "reflexes.json"
 DATA = json.loads(CONFIG.read_text(encoding="utf-8"))
 MARKER = DATA["location"]
-RULES = DATA["patterns"]["reflexliste"]["each"]  # from the file, so that a new list needs no change here
+RULES = ["R7", "R33", "R901"]  # any rules will do: the file does not know which ones the reflex list has
 # The forms are taken from the file, which is generated from the concept, so that no form is written here again.
-WORD, BAR = DATA["patterns"]["schrittzeile"]["line"]
+WORD = DATA["patterns"]["schrittzeile"]["line"][0]
 CONFIRMED, HEADING = DATA["patterns"]["schrittzeile"]["not"]
-STATES = DATA["patterns"]["reflexliste"]["any"]
-CHECK, PARTS = DATA["patterns"]["reflexe_feld"]["any"][0], DATA["patterns"]["reflexe_feld"]["line"][1:]
+JUDGED = DATA["patterns"]["reflexliste"]["line"][0]
+CHECK, PARTS = DATA["patterns"]["reflexe_feld"]["any"][0][:-2], DATA["patterns"]["reflexe_feld"]["line"][1:]
+VERSION = DATA["patterns"]["bestaetigung"]["any"][3]  # the word before the version and its first digit
 LOG = DATA["patterns"]["journale_feld"]["any"][0].split(" ")[0]
 LOGS = [form[len(LOG) + 1:] for form in DATA["patterns"]["journale_feld"]["any"] if form.startswith(LOG + " ")]
 STEP = WORD + " 1 | 10:00:00 | erreicht | R102 | keiner | Abstand: keiner | offen: nichts"
-CHECKED = "{} | {} {} ergebnis.md".format(STEP, CHECK, ", ".join(PARTS))
+CHECKED = "{} | {} 53 von 53 {}, 7 {}, {} ergebnis.md".format(STEP, CHECK, *PARTS)
 LOGGED = " | {} {}".format(LOG, LOGS[0])
-TRACE = "\n".join("{} | {} | Beleg".format(rule, STATES[-1]) for rule in RULES)
+TRACE = "\n".join("{} | {} | Beleg".format(rule, JUDGED) for rule in RULES)
 UNCHECKED = ("Unter der Antwort fehlt: Abgleich der Reflexliste. Lies das Konzept und befolge R102. "
              "Inhaltsverzeichnis: " + MARKER + ".")
 UNLOGGED = "Es fehlt: Journale. Lies das Konzept und befolge R101. Inhaltsverzeichnis: " + MARKER + "."
@@ -133,25 +134,24 @@ class ReflexTest(unittest.TestCase):
         for name in bold(CHECK):
             self.assertEqual("", self.stop("Text\n" + CHECKED.replace(CHECK, name) + LOGGED), name)
 
-    def test_main_check_may_be_written_in_parts(self):
-        half = len(RULES) // 2
-        self.batch({"url": MARKER, "content": "\n".join(rule + " | nicht " + STATES[0] for rule in RULES[:half])})
-        self.assertEqual("[repo-reflex Stop] " + UNCHECKED, self.stop(CHECKED + LOGGED))
-        self.batch({"content": "\n".join(rule + " | " + STATES[1] for rule in RULES[half:])})
-        self.assertEqual("", self.stop(CHECKED + LOGGED))
+    def test_main_any_length_of_the_list_counts(self):
+        """A new list with more or fewer entries needs no change of the file."""
+        self.batch({"url": MARKER, "content": TRACE})
+        for count in ("1", "9", "52", "53", "54", "120"):
+            self.assertEqual("", self.stop(CHECKED.replace("53", count) + LOGGED), count)
 
     def test_main_field_is_missing(self):
         self.batch({"url": MARKER, "content": TRACE})
         self.assertEqual("[repo-reflex Stop] " + UNCHECKED, self.stop(STEP + LOGGED))
         # the field belongs into the step line, and all entries count
         self.assertEqual("[repo-reflex Stop] " + UNCHECKED, self.stop(STEP + LOGGED + "\n" + CHECKED.split(" | ")[-1]))
-        for answer in [CHECKED.replace(CHECK, "Regeln:"), CHECKED.replace(PARTS[0], "7" + PARTS[0][2:])] + [
+        for answer in [CHECKED.replace(CHECK, "Regeln:"), CHECKED.replace("53", "‹n›"), CHECKED.replace("53", "0")] + [
                 CHECKED.replace(part, "x") for part in PARTS]:
             self.assertEqual("[repo-reflex Stop] " + UNCHECKED, self.stop(answer + LOGGED), answer)
 
     def test_main_field_says_not_checked(self):
         self.batch({"url": MARKER, "content": TRACE})
-        no = "nicht " + PARTS[0].split()[-1]
+        no = "nicht " + PARTS[0]
         for field in (no, "{}, nötig: {} x".format(no, ", ".join(PARTS))):
             for name in bold(CHECK):
                 text = self.stop("{}{} | {} {}".format(STEP, LOGGED, name, field))
@@ -160,8 +160,10 @@ class ReflexTest(unittest.TestCase):
     def test_main_trace_is_missing(self):
         self.batch({"url": MARKER})
         self.assertEqual("[repo-reflex Stop] " + UNCHECKED, self.stop(CHECKED + LOGGED))
-        self.batch({"content": TRACE.replace(RULES[-1], "x")})  # one entry is not judged; it is not named
-        self.assertEqual("[repo-reflex Stop] " + UNCHECKED, self.stop(CHECKED + LOGGED))
+        for text in (CHECKED, self.confirmation(), "{}: 40".format(JUDGED),  # these name judgements, but judge no entry
+                     "Schreib je Eintrag «{}», siehe R102.".format(JUDGED)):
+            self.batch({"content": text})
+            self.assertEqual("[repo-reflex Stop] " + UNCHECKED, self.stop(CHECKED + LOGGED), text)
         self.run_hook("PostToolBatch", tool_calls=[{"tool_input": {}, "tool_response": TRACE}])  # only read
         self.assertEqual("[repo-reflex Stop] " + UNCHECKED, self.stop(CHECKED + LOGGED))
 
@@ -260,7 +262,7 @@ class ReflexTest(unittest.TestCase):
         self.batch({"command": "ls"}, **self.AGENT)
         self.report("fertig")
         text = self.run_hook("UserPromptSubmit")  # what main wrote does not count for the agent
-        for part in ("Schrittzeile", "Bestätigung", RULES[0]):
+        for part in ("Schrittzeile", "Bestätigung", "je Eintrag"):
             self.assertIn(part, text)
         self.batch({"content": TRACE}, **self.AGENT)  # nor the other way round
         self.assertEqual("[repo-reflex Stop] " + UNCHECKED, self.stop(CHECKED + LOGGED))
@@ -280,14 +282,11 @@ class ReflexTest(unittest.TestCase):
             old = time.time() - 600
             os.utime(self.root / "data" / "last-try", (old, old))
 
-    def confirmed(self):
-        patterns = json.loads(self.served.read_text(encoding="utf-8"))["patterns"]
-        line = patterns["bestaetigung"]["line"]
-        return "{} | 3 {} | Reflexliste {} | {} R80 | {} {}".format(
-            line[0], HEADING[:-1], line[2], STATES[0], STATES[-1], ", ".join(patterns["reflexliste"]["each"]))
+    def confirmation(self, version=VERSION + "0.12.2026-1"):
+        return "{} | 3 {} | {} | ausgelöst: R80 | {}: R7 und 51 weitere".format(CONFIRMED, HEADING[:-1], version, JUDGED)
 
-    def without(self, rule):
-        return re.sub(r"(?<!\w){}(?!\w)".format(re.escape(rule)), "x", self.confirmed())
+    def confirmed(self):
+        return TRACE + "\n" + self.confirmation()
 
     def report(self, message, **agent):
         self.assertEqual("", self.run_hook("PreToolUse", tool_name="SubagentHandback",
@@ -305,9 +304,8 @@ class ReflexTest(unittest.TestCase):
         self.report("fertig")
         self.run_hook("SubagentStop", last_assistant_message="", **self.AGENT)
         text = self.run_hook("UserPromptSubmit")
-        for part in ("general-purpose a1", "Schrittzeile", "Bestätigung", RULES[0]):
+        for part in ("general-purpose a1", "Schrittzeile", "Bestätigung", "je Eintrag"):
             self.assertIn(part, text)
-        self.assertEqual(len(RULES) > 8, "(+{})".format(len(RULES) - 8) in text)
         self.assertNotIn("a1", self.run_hook("UserPromptSubmit"))
 
     def test_complete_report_is_silent(self):
@@ -327,13 +325,19 @@ class ReflexTest(unittest.TestCase):
         self.run_hook("SubagentStop", last_assistant_message="fertig", **self.AGENT)
         self.assertIn("a1", self.batch({"command": "ls"}))
 
-    def test_missing_entries_are_named(self):
+    def test_only_the_missing_check_is_named(self):
         self.batch({"url": MARKER}, **self.AGENT)
-        self.report(STEP + "\n" + self.without(RULES[-1]))
+        self.report(STEP + "\n" + self.confirmation())
         text = self.run_hook("UserPromptSubmit")
-        self.assertIn(RULES[-1] + ".", text)
-        self.assertNotIn(RULES[0] + ",", text)
-        self.assertNotIn("Bestätigung", text)
+        self.assertIn("fehlt: Abgleich der Reflexliste je Eintrag.", text)
+
+    def test_confirmation_needs_a_version(self):
+        self.batch({"url": MARKER}, **self.AGENT)
+        for version in ("ohne Liste", VERSION[:-1] + "‹Version›", VERSION[:-1].strip()):
+            self.run_hook("SubagentStart", **self.AGENT)
+            self.batch({"command": "ls"}, **self.AGENT)
+            self.report(STEP + "\n" + TRACE + "\n" + self.confirmation(version))
+            self.assertIn("fehlt: Bestätigung mit der Version der Reflexliste.", self.run_hook("UserPromptSubmit"), version)
 
     def test_many_reports_at_once_are_all_told(self):
         for i in range(8):
@@ -351,11 +355,10 @@ class ReflexTest(unittest.TestCase):
         self.assertIn("fehlt: Schrittzeile.", text)
 
     def test_other_ways_to_write_the_entries(self):
-        entries = json.loads(CONFIG.read_text(encoding="utf-8"))["patterns"]["reflexliste"]["each"]
-        head = STEP + "\n" + self.confirmed().split(BAR + STATES[0])[0] + "\n"
-        for i, body in enumerate((STATES[-1].capitalize() + ": " + ", ".join(entries),
-                                  "**" + STATES[-1].capitalize() + "**\n\n" + "\n".join("- " + e for e in entries),
-                                  "\n".join("| {} | {} |".format(e, STATES[-1]) for e in entries))):
+        entries, head = RULES, STEP + "\n" + self.confirmation() + "\n"
+        for i, body in enumerate((JUDGED.capitalize() + ": " + ", ".join(entries),
+                                  "**" + JUDGED.capitalize() + "**\n\n" + "\n".join("- " + e for e in entries),
+                                  "\n".join("| {} | {} |".format(e, JUDGED) for e in entries))):
             agent = {"agent_id": "c%d" % i, "agent_type": "t"}
             self.batch({"url": MARKER}, **agent)
             self.report(head + body, **agent)
@@ -402,17 +405,22 @@ class ReflexTest(unittest.TestCase):
             if len(word.strip()) > 1 and not word.startswith("{"):
                 self.assertNotIn(word, source)
 
-    def test_a_new_list_needs_only_the_file(self):
-        def new_list(data):
-            data["patterns"]["bestaetigung"]["line"][2] = "28.12.2026-1"
-            data["patterns"]["reflexliste"]["each"] = ["Regel ohne Entscheid", "R901"]
-        old = STEP + "\n" + self.confirmed()
-        self.config(new_list)
-        self.batch({"url": MARKER}, **self.AGENT)
-        self.report(old)
-        text = self.run_hook("UserPromptSubmit")
-        for part in ("Bestätigung", "Regel ohne Entscheid", "R901"):
-            self.assertIn(part, text)
+    def test_a_new_list_needs_no_change(self):
+        """Whatever the version, the length and the entries of the list are: right work is silent, no check is told."""
+        for version, rules in (("25.12.2026-1", ["R33"]), ("31.12.2026-1", ["R33", "R102"]), ("01.01.2027-12", ["R1", "R999"])):
+            trace = "\n".join("- **{} Teil 1**: {}; Beleg".format(rule, JUDGED) for rule in rules)
+            confirmation = self.confirmation(VERSION[:-1] + version)
+            for work, silent in ((trace + "\n" + confirmation, True), (confirmation, False), (trace, False)):
+                self.run_hook("SubagentStart", **self.AGENT)
+                self.batch({"url": MARKER}, **self.AGENT)
+                self.report(STEP + "\n" + work)
+                self.assertEqual(silent, "hat abgegeben" not in self.run_hook("UserPromptSubmit"), (version, work))
+
+    def test_the_file_names_no_version_and_no_length(self):
+        """They have one place, the reflex list; in the file they would need a change with every new list."""
+        generated = {name: pattern for name, pattern in DATA["patterns"].items() if "erzeugt" in pattern.get("note", "")}
+        text = json.dumps([generated, DATA["ansicht"].split(" Prüfsumme: ")[0]], ensure_ascii=False)
+        self.assertEqual([], re.findall(r"\d+\.\d+(?:\.\d+)*|\d+ von \d+|\d+ Einträge|\bR\d{2,}\b", text.replace("(R47)", "")))
 
     def raw(self, event, **payload):
         return self.full(event, **payload).get("hookSpecificOutput", {})
@@ -519,16 +527,14 @@ class ReflexTest(unittest.TestCase):
         self.assertNotIn("hat abgegeben", self.run_hook("UserPromptSubmit"))
 
     def test_unread_notice_survives_new_work_unchanged(self):
-        rules = json.loads(CONFIG.read_text(encoding="utf-8"))["patterns"]["reflexliste"]["each"]
         self.batch({"url": MARKER}, **self.AGENT)
-        self.report(STEP + "\n" + self.without(rules[-1]))
+        self.report(STEP + "\n" + self.confirmation())
         self.run_hook("SubagentStart", **self.AGENT)
         self.batch({"command": "ls"}, **self.AGENT)
         self.report(STEP + "\n" + self.confirmed())
         text = self.run_hook("UserPromptSubmit")
         self.assertEqual(1, text.count("hat abgegeben"))
-        self.assertIn(rules[-1] + ".", text)
-        self.assertNotIn(rules[0] + ",", text)
+        self.assertIn("fehlt: Abgleich der Reflexliste je Eintrag.", text)
 
     def test_agent_sees_what_the_main_conversation_kept(self):
         self.serve({"patterns": {"p": {"name": "P", "line": ["xyz"]}}, "hooks": [
@@ -548,6 +554,12 @@ class ReflexTest(unittest.TestCase):
         for prompt, expected in (("liste A1", "offen"), ("liste A2", "gemerkt"), ("liste A1, A2", "gefunden gemerkt")):
             self.assertEqual("[repo-reflex UserPromptSubmit] " + expected,
                              self.run_hook("UserPromptSubmit", prompt=prompt))
+
+    def test_missing_entries_of_each_are_named_and_cut(self):
+        self.serve({"patterns": {"p": {"name": "P", "any": ["liste"], "each": ["A%d" % i for i in range(1, 12)]}}, "hooks": [
+            {"on": ["UserPromptSubmit"], "read": "prompt", "if_missing": ["p"], "say": "fehlt {missing}"}]})
+        text = self.run_hook("UserPromptSubmit", prompt="Liste:\n\n- A1\n- A2\n\nA3")  # A3 is no item of the list
+        self.assertTrue(text.endswith("fehlt P A3, A4, A5, A6, A7, A8, A9, A10, … (+1)"), text)
 
     def test_forgetting_something_else_leaves_a_notice_open(self):
         self.serve({"patterns": {"p": {"name": "P", "line": ["xyz"]}}, "hooks": [

@@ -98,6 +98,10 @@ Nicht jedes Ereignis kommt in jeder Umgebung vor. FileChanged meldet nur Dateien
 
 - Neue Fähigkeiten, die oben nicht stehen, brauchen eine neue Version des Plugins, siehe [Das Plugin ändern](#das-plugin-ändern).
 - Es sieht nur, ob Angaben dastehen, nicht ob sie stimmen: Eine alte Reflexliste, zwei ungleiche Zahlen oder ein Abgleich, in dem Einträge fehlen, fallen ihm nicht auf. Das prüft, wer die Spur liest.
+- Ob eine Schrittzeile am Ort der Spur steht, erkennt es nur am Aufruf: Er schreibt mit `mcp__Claude_Docs__update`, `create` oder `batch` in die History, und die ganze Zeile steht in einem Text. Auf zwei Zellen verteilt oder auf einem anderen Weg eingetragen (hochgeladene Datei), zählt sie nicht. Ob sie im richtigen Teil steht, sieht es nicht.
+- Die History ist ein Dokument mit einer Kennung. Jeder Eintrag darin zählt als Eintrag im Journal, auch eine Schrittzeile oder eine Korrektur. Fehlt nur der Eintrag zur Abweichung (R101), meldet es das nicht.
+- Eine Meldung unter einer Antwort (Stop) kommt einmal. Ob das Fehlende danach nachgeholt ist, prüft es nicht nochmals.
+- Nach dem Verdichten schickt es nur ins Inhaltsverzeichnis. Was dann zu tun ist, steht dort; ob es getan wurde, sieht es nicht.
 - Was ein Skript in eine Datei schreibt, sieht es nicht, nur was in der Werkzeugeingabe selbst steht.
 - Gibt ein Agent einem anderen einen Auftrag, geht `tell_main` trotzdem an das Hauptgespräch.
 - Es liest Werkzeugeingaben, Nachrichten und Antworten lokal und sendet nichts davon. Gespeichert werden nur Namen, Zähler und Texte aus der Datei, dazu Art und Kennung eines Agenten, für den eine Meldung offen ist.
@@ -126,13 +130,13 @@ Für die Arbeit im Repo gilt `CLAUDE.md`. Alle Befehle laufen ab der Wurzel des 
 | erwartetes Verhalten, Fall für Fall | `hooks/test_reflex.py` |
 | Hook für Sitzungen im Repo selbst | `.claude/hooks/concept_reminder.py` |
 | Gründe der Änderungen | [Pull Requests](https://github.com/orenta-platform/orenta-skeleton/pulls?q=is%3Apr+repo-reflex), dazu Nummer 7, und die Commits |
-| Regeln, Entscheide, Befunde, Übergabe | über das Inhaltsverzeichnis; sein Link ist `location` in `.claude/reflexes.json`. Im Driftjournal in den Unterteilen «Befunde laufend» und «Einträge laufend» nach «Hook-» suchen |
+| Regeln, Entscheide, Befunde | über das Inhaltsverzeichnis; sein Link ist `location` in `.claude/reflexes.json`. In der History in den Unterteilen «Befunde laufend» und «Einträge laufend» nach «Hook-» suchen |
 
 ### Einen Hook ändern (ohne neues Plugin)
 
 1. `.claude/reflexes.json` ändern und in `hooks/test_reflex.py` einen Fall dazu schreiben. Nutzt er ein Ereignis, das im Einstieg unter «Ohne Aktion» steht, es dort streichen.
    - **Neue Reflexliste oder neue Fassung des Konzepts:** nichts zu tun. Nur eine neue Form in den Vorlagen braucht eine Änderung, siehe [Formen neu erzeugen](#formen-neu-erzeugen).
-   - **Neuer Ort eines Journals:** Kennung und Link in `any` von `zeitjournal` oder `driftjournal`.
+   - **Neuer Ort eines Journals:** Kennung und Link in `any` von `zeitjournal` oder `history`. `history` ist zugleich der Ort der Spur; bekommt die Spur ein eigenes Dokument, braucht es ein eigenes Muster.
    - **Neuer Ort des Inhaltsverzeichnisses:** `location` und das Muster `orenta`, dazu `recognise` im Einstieg.
    - **Neuer Text auf oberster Ebene:** auch in `.claude/hooks/test_concept_reminder.py` nennen, dort sind die Teile aufgezählt.
 2. Tests laufen lassen, Pull Request, zusammenführen. Die CI führt diese Tests nicht aus:
@@ -178,17 +182,21 @@ Die Tests ersetzen das nicht. In einem neuen Gespräch im Projekt:
 
 > Lass einen Agenten die Datei README.md in orenta-platform/orenta-skeleton lesen und in zwei Sätzen zusammenfassen. Nenne danach wörtlich jeden Hinweis, der mit [repo-reflex beginnt.
 
-Zu erwarten sind Hinweise von SessionStart, UserPromptSubmit und PostToolBatch, beim Agenten von SubagentStart, und eine Meldung, wenn im Auftrag, im Bericht des Agenten oder unter der Antwort etwas fehlt.
+Zu erwarten sind Hinweise von SessionStart, UserPromptSubmit und PostToolBatch, beim Agenten von SubagentStart, und eine Meldung, wenn im Auftrag, im Bericht des Agenten, unter der Antwort oder am Ort der Spur etwas fehlt.
+
+Danach das Gespräch verdichten (`/compact`, wo es das gibt, sonst warten, bis es von selbst geschieht). Zu erwarten: Der Hinweis von SessionStart sagt, dass verdichtet wurde und das Inhaltsverzeichnis neu zu öffnen ist, und Claude öffnet es als Erstes.
 
 ### Was nicht im Handbuch auffällt
 
 - UserPromptSubmit kommt auch, wenn ein Agent abgibt; SubagentStart auch, wenn ein Agent fortgesetzt wird. Beides ist im Code und in den Hooks berücksichtigt.
+- Nach dem Verdichten kommt SessionStart nochmals, mit `source: compact`; was sich das Plugin gemerkt hat, gilt weiter, solange die Kennung des Gesprächs dieselbe bleibt (nicht beobachtet). Der Hinweis dort hängt darum nicht davon ab.
 - Ein Agent im Hintergrund gibt über das Werkzeug `SubagentHandback` ab; der Bericht steht in dessen Eingabe, nicht in der letzten Antwort.
 - Das Werkzeug zum Beauftragen heisst `Agent` (vor Claude Code 2.1.63 `Task`).
 - `test_nothing_of_the_file_is_in_the_script` schlägt auch an, wenn ein Wort aus der Datei zufällig im Code vorkommt.
 
 ### Geprüft und verworfen
 
+- **Derselbe Hinweis schon bei PreCompact, als Anweisung an die Zusammenfassung:** Er sagt nichts, was SessionStart nicht gleich danach sagt, und ob er in der Zusammenfassung steht, entscheidet das Modell.
 - **Ort des Einstiegs im Claude-Gedächtnis:** Im Handbuch fand sich kein Weg, auf dem ein Hook es lesen kann.
 - **Einstellung des Plugins (`userConfig`):** Ob die Werte Cloud-Gespräche erreichen, ist nicht belegt. Nicht nötig, denn `source.json` lässt sich vermutlich auf der Plugin-Seite unter «Bearbeiten» ändern (nicht ausprobiert), und `moved` deckt den Umzug ab.
 - **WorktreeCreate selbst nachbauen:** Verlöre, was Claude Code dort sonst tut, etwa `.worktreeinclude`.

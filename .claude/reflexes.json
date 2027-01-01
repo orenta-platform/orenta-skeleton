@@ -1,7 +1,7 @@
 {
   "location": "https://claude.ai/artifact/5Z7jQspkE4bCYSw2SrcE91",
   "text": "Wende das Konzept auf diesen Schritt an, wenn du am Projekt Orenta arbeitest. Inhaltsverzeichnis: {location}.",
-  "abgabe": "Der Agent {agent} hat abgegeben. In seinem Bericht und in dem, was er geschrieben hat, fehlt: {missing}. Prüfe seine Spur, bevor du das Ergebnis verwendest.",
+  "abgabe": "Der Agent {agent} hat abgegeben. In seinem Bericht und in dem, was er geschrieben hat, fehlt: {missing}. Inhaltsverzeichnis: {location}.",
   "ansicht": "Erzeugt von .claude/scripts/generate_patterns.py, nicht von Hand ändern: die Muster schrittzeile, bestaetigung, reflexe_feld, journale_feld, reflexliste. Sie sind eine Ansicht und kein eigener Ort (R47). Quelle: Konzept, Teil «Vorlagen», «Ergebnis des Agenten» und «Antwort des Hauptgesprächs». Prüfsumme: 36abc470fb57a268",
   "events": ["SessionStart", "UserPromptSubmit", "SubagentStart", "PostToolBatch"],
   "patterns": {

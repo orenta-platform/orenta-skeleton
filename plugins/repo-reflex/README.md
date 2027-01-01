@@ -153,6 +153,8 @@ Welche Form Schrittzeile, Bestätigung und die Felder unter einer Antwort haben,
 
 Die Muster kennen nur die Form. Version, Länge und Einträge der Reflexliste und die Fassung des Konzepts stehen nur an deren Ort und gehören nicht in die Datei; auch das meldet ein Test.
 
+Womit die Nummer eines Befunds beginnt (M, B), sagen die Vorlagen nicht; das steht in `FINDINGS` im Skript. Beide gelten nebeneinander, denn alte Nummern bleiben.
+
 Ändert sich eine Form in den Vorlagen, das Konzept ganz als Markdown exportieren und:
 
 ```sh

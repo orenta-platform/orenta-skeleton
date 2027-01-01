@@ -290,6 +290,15 @@ class ReflexTest(unittest.TestCase):
         for answer in answers:
             self.assertEqual("[repo-reflex Stop] " + UNLOGGED, self.stop(answer), answer)
 
+    def test_numbers_of_findings_old_and_new(self):
+        """Findings are numbered per day (M) and from one edition of the concept on in one row (B); both stay valid."""
+        self.batch({"url": MARKER, "content": TRACE})
+        for number in ("M1-62", "M31-155", "M9-3 bis M9-5", "B1", "B9", "B12", "B347", "B1 bis B3"):
+            for name in bold(LOG):
+                self.assertEqual("", self.stop("{} | {} {}".format(CHECKED, name, number)), name + number)
+        for number in ("M", "B", "B‹n›", "Beide folgen", "C1", "B0"):
+            self.assertEqual("[repo-reflex Stop] " + UNLOGGED, self.stop("{} | {} {}".format(CHECKED, LOG, number)), number)
+
     def test_main_check_and_journals_missing_give_one_message(self):
         self.batch({"url": MARKER})
         self.assertEqual("[repo-reflex Stop] Unter der Antwort fehlt: Abgleich der Reflexliste; Journale. Lies das "
@@ -409,6 +418,26 @@ class ReflexTest(unittest.TestCase):
         self.place(**self.AGENT)
         self.report("siehe ergebnis.md")
         self.assertNotIn("a1", self.run_hook("UserPromptSubmit"))
+
+    def test_a_new_list_with_another_version_and_other_rules_is_silent(self):
+        """Neither the version nor the rules of the reflex list are in the file, so a new one needs no change."""
+        for version in ("0.8-1", "01.01.2027-1", "2"):
+            self.run_hook("SubagentStart", **self.AGENT)
+            self.batch({"url": MARKER}, {"content": "R386 | {} | Beleg".format(JUDGED)}, **self.AGENT)
+            self.journals()
+            self.place(**self.AGENT)
+            self.report(self.confirmation(VERSION[:-1] + version))
+            self.assertNotIn("a1", self.run_hook("UserPromptSubmit"), version)
+
+    def test_the_message_after_a_report_says_only_what_is_missing(self):
+        """What is missing and where to read on, nothing about how to go on with the result (R280)."""
+        self.batch({"url": MARKER}, **self.AGENT)
+        self.journals()
+        self.place(**self.AGENT)
+        self.report(self.confirmation())
+        text = self.run_hook("UserPromptSubmit")
+        self.assertTrue(text.endswith("fehlt: {}. Inhaltsverzeichnis: {}.".format(
+            DATA["patterns"]["reflexliste"]["name"], MARKER)), text)
 
     def test_agent_without_report_tool(self):
         self.batch({"url": MARKER}, **self.AGENT)

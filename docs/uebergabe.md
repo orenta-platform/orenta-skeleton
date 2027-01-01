@@ -63,4 +63,4 @@ Eine KI: die neue Sitzung von Claude Code in diesem Repo.
 
 ## Ort von Ergebnis und Spur
 
-Das Driftjournal und das Zeitjournal; die Orte nennt das Inhaltsverzeichnis.
+Die History und das Zeitjournal; die Orte nennt das Inhaltsverzeichnis.
